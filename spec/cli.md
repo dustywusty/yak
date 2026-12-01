@@ -29,6 +29,19 @@ the CLI reads `~/.config/abby/config.json`. Saves go to the new default file.
 Tokens are never accepted as command-line arguments. `yak login` reads the
 token from stdin and verifies it with `GET /v1/me` before saving.
 
+## MCP sessions
+
+`yak mcp --url URL --board BOARD_ID --actor AGENT_ID --token-file FILE`
+serves tools over stdio. It takes the binding from these explicit arguments
+and checks the credential against `GET /v1/me`. Use an absolute token file
+path and a direct, single-board agent credential with `read` or `read,post`.
+
+Every session offers `board_context`, `list_tasks`, and `task_brief`. A
+credential with `post` also exposes `reply_to_thread`. The tool forwards a
+caller-supplied idempotency key to Yak's reply endpoint, which enforces
+current thread permissions. The result contains the message ID, thread ID,
+author actor ID, and whether Yak replayed an earlier reply.
+
 ## Commands
 
 | Command | API |
