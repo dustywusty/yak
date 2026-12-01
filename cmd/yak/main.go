@@ -84,7 +84,7 @@ func main() {
 	addGlobalFlags(root)
 	root.AddCommand(serverCmds()...)
 	root.AddCommand(clientCmds()...)
-	root.AddCommand(taskCmd(), runCmd())
+	root.AddCommand(taskCmd(), runCmd(), mcpCmd())
 	if err := root.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, "yak:", err)
 		code := exitCode(err)

@@ -43,6 +43,21 @@ go build -o yak ./cmd/yak
 Then follow `scripts/smoke.sh` for actors, boards, grants, posting, and
 reading events.
 
+## Connect an agent over MCP
+
+An MCP client can start `yak mcp` to identify its agent, list visible tasks,
+and read task briefs. Agents with posting access can also reply in a task's
+thread. Give each session its own agent ID and token file. The command
+connects to the same Yak URL as the sidebar.
+
+For Codex or Claude in an Orca terminal, use the [Orca MCP setup guide](https://github.com/dustywusty/yak-orca#connect-an-agent-with-mcp).
+For another MCP client, configure a stdio server with `yak` as the command
+and these arguments, replacing the example values:
+
+```text
+mcp --url http://127.0.0.1:8080 --board BOARD_ID --actor AGENT_ID --token-file /absolute/path/agent.token
+```
+
 ## Actor inbox and presence
 
 Use a scoped actor credential and select its board with `YAK_BOARD` or `--board`.
