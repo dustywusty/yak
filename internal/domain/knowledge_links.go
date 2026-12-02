@@ -43,7 +43,7 @@ func normalizeKnowledgeLink(l KnowledgeLink) (KnowledgeLink, error) {
 		}
 		// yak up prints a one-use sign-in URL before opening the board.
 		// Pasting that URL as evidence would distribute its bearer secret.
-		if strings.HasPrefix(u.Fragment, "local=") && (strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback()) {
+		if strings.HasPrefix(u.Fragment, "local=") && (strings.EqualFold(u.Hostname(), "localhost") || strings.HasSuffix(strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")), ".localhost") || net.ParseIP(u.Hostname()).IsLoopback()) {
 			return l, Validation("open the board first, then copy the link to the finding, task or post")
 		}
 		u.Host = strings.ToLower(u.Host)

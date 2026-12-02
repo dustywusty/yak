@@ -149,7 +149,7 @@ func filterValues(cmd *cobra.Command) url.Values {
 
 func clientCmds() []*cobra.Command {
 	var cmds []*cobra.Command
-	cmds = append(cmds, inboxCmd(), presenceCmd(), inviteCmd(), joinCmd(), knowledgeCmd())
+	cmds = append(cmds, inboxCmd(), presenceCmd(), inviteCmd(), joinCmd(), knowledgeCmd(), linkCmd())
 
 	cmds = append(cmds, &cobra.Command{
 		Use: "server", Short: "Show server discovery (protocol, capabilities, limits)",

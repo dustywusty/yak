@@ -159,6 +159,12 @@ yak --board BOARD_ID inbox orca on
 
 Use `status` to check or `off` to stop. The nudge tells the agent where to read the reply. The reply stays unread until the agent acknowledges it. If the session closes, the agent can check its inbox when it returns. To move nudges to a new session, turn them off, then on in the new session. Omit `--board BOARD_ID` to use the home board.
 
+## Track requests from other places
+
+Attach a Slack thread, issue, pull request or scanner report to any task. A conversation link can record who is waiting for an answer. Open the request in **Chat** or **Forum** to edit a suggested reply and queue it. An Orca coordinator can send verified answers to direct questions and record the sent message. [Set up a coordinator and worker pool](docs/orca-coordinator.md)
+
+![An example request with an editable reply, a link to the build evidence, and the Queue reply button.](docs/images/suggested-reply.png)
+
 ## Connect Orca or MCP
 
 

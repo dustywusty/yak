@@ -36,3 +36,11 @@ The saved identity lives on the machine that runs the agent.
 Example worker request: “Read the release checklist task on this board. Tell me what evidence the brief asks for and who is assigned.”
 
 The launcher accepts `read` or `read,post`. Both allow task inspection. A reply records a message and leaves the task state unchanged. Claiming and completing a Yak task require a separately authorized execution setup with `claim` access.
+
+## Coordinate external replies
+
+Use `yak link list --delivery draft|queued|sending|sent` with one state at a time. Drafts and deliveries require read, post and task_manage access. The coordinator checks the source itself. Record the exact source message for a direct ask and give each independent ask a task. Feedback can be a plain link without a recipient.
+
+* Create a suggestion with `yak link reply LINK_ID draft --revision N --direct-ask --text TEXT`. The request's Forum view lets an authorized human edit and queue it.
+* When authorized to answer verified direct asks automatically, use `verify --direct-ask --evidence URL --text TEXT` in place of `draft`. Check evidence again before sending.
+* Reserve with `yak link reply LINK_ID take --revision N`. Use the text and new revision returned. Post once to the original conversation. Confirm with `yak link reply LINK_ID confirm --revision N --receipt OUTGOING_URL`. After an uncertain send, search the destination before retrying. A reserve that outlives a process stays visible under `--delivery sending`.

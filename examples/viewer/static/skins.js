@@ -10,7 +10,7 @@ import { forum } from './forum.js';
 
 const SKINS = { board: wall, forum, knowledge, map: taskMap };
 
-export function createSkins({ api, setStatus, onUnauthorized, hasKnowledge, writableChannel }) {
+export function createSkins({ api, setStatus, onUnauthorized, hasKnowledge, hasLinks, changeReply, writableChannel }) {
   let cur = null;
   const root = () => document.getElementById('skin');
 
@@ -56,7 +56,7 @@ export function createSkins({ api, setStatus, onUnauthorized, hasKnowledge, writ
         h('a', { href: '#/b/' + encodeURIComponent(boardId) }, 'Open Chat')));
       return;
     }
-    const view = SKINS[route.skin](el, { api, boardId, route, hasKnowledge, writableChannel, deniedThreads: deniedByBoard.get(boardId), threadHref: (t) => `#/b/${encodeURIComponent(boardId)}?t=${encodeURIComponent(t)}` });
+    const view = SKINS[route.skin](el, { api, boardId, route, hasKnowledge, hasLinks, changeReply, writableChannel, deniedThreads: deniedByBoard.get(boardId), threadHref: (t) => `#/b/${encodeURIComponent(boardId)}?t=${encodeURIComponent(t)}` });
     const changes = createLiveChanges(el, document.getElementById('board-change'));
     const store = createStore({
       api, boardId, onUnauthorized,

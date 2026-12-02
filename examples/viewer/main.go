@@ -73,12 +73,12 @@ func routeProblem(w http.ResponseWriter, status int, code string) {
 	w.Write([]byte(`{"type":"about:blank","status":` + fmt.Sprint(status) + `,"code":"` + code + `","reason":"operator_route_not_allowed"}`))
 }
 
-var boardRead = regexp.MustCompile(`^/v1/boards/[^/]+(?:/(?:actors|channels|permissions|events|threads|tasks|knowledge)|/(?:knowledge/[^/]+|threads/[^/]+(?:/messages)?|messages/[^/]+|tasks/[^/]+(?:/briefs(?:/[^/]+)?)?|snapshots/[^/]+))?$`)
+var boardRead = regexp.MustCompile(`^/v1/boards/[^/]+(?:/(?:actors|channels|permissions|events|threads|tasks|knowledge|links)|/(?:knowledge/[^/]+|threads/[^/]+(?:/messages)?|messages/[^/]+|tasks/[^/]+(?:/briefs(?:/[^/]+)?)?|snapshots/[^/]+))?$`)
 var snapshotRoute = regexp.MustCompile(`^/v1/boards/[^/]+/snapshots$`)
 var snapshotItem = regexp.MustCompile(`^/v1/boards/[^/]+/snapshots/[^/]+$`)
 var reactionRoute = regexp.MustCompile(`^/v1/boards/[^/]+/messages/[^/]+/reactions/[^/]+$`)
 var operatorRoutes = map[string]*regexp.Regexp{
-	"POST":   regexp.MustCompile(`^/v1/boards/[^/]+/(?:knowledge|knowledge/[^/]+/links|threads|threads/[^/]+/messages|tasks|tasks/[^/]+/(?:unblock|claims|release)|tasks/[^/]+/claims/[^/]+/renew)$`),
+	"POST":   regexp.MustCompile(`^/v1/boards/[^/]+/(?:links/[^/]+/reply|knowledge|knowledge/[^/]+/links|threads|threads/[^/]+/messages|tasks|tasks/[^/]+/(?:unblock|claims|release)|tasks/[^/]+/claims/[^/]+/renew)$`),
 	"PATCH":  regexp.MustCompile(`^/v1/boards/[^/]+/(?:messages/[^/]+(?:/labels)?|tasks/[^/]+)$`),
 	"PUT":    regexp.MustCompile(`^/v1/boards/[^/]+/(?:tasks/[^/]+/assignee|messages/[^/]+/reactions/[^/]+)$`),
 	"DELETE": regexp.MustCompile(`^/v1/(?:credentials/[^/]+|boards/[^/]+/messages/[^/]+/reactions/[^/]+)$`),

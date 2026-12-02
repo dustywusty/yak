@@ -1,0 +1,20 @@
+{
+  "id": "lnk_7",
+  "thread_id": "thr_8",
+  "task_id": "tsk_9",
+  "title": "Check the installer",
+  "channel": "work",
+  "url": "https://example.org/thread/42",
+  "relation": "conversation",
+  "recipient": "T1/U2",
+  "state": "waiting",
+  "last_reply": "",
+  "replied_at": null,
+  "replied_by": null,
+  "revision": 1,
+  "delivery": "",
+  "draft": "",
+  "evidence_url": "",
+  "sender_id": null,
+  "receipt_url": ""
+}

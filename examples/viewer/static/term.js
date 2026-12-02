@@ -1,3 +1,4 @@
+import { requestLinks } from './request-links.js';
 // Default board view: a dense terminal-style chat client. Sidebar with
 // Mentions, Activity (the live feed), and channels with unread counts;
 // thread summaries; a thread pane; keyboard navigation. Read-only by default.
@@ -28,7 +29,7 @@ function dayLabel(ts) {
   return d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
 }
 
-export function createTerm({ api, readBoards, href, setStatus, hasKnowledge, writableChannel, composeChat, onUnauthorized, onBoardUnavailable, onForget, liveEl }) {
+export function createTerm({ api, readBoards, href, setStatus, hasKnowledge, hasLinks, changeReply, writableChannel, composeChat, onUnauthorized, onBoardUnavailable, onForget, liveEl }) {
   const root = () => document.getElementById('term');
   let cur = null, route = {}, boards = [], status = 'connecting', activityNew = 0, sel = -1, sideOpen = false;
   let ownershipOpen = false;
@@ -48,6 +49,7 @@ export function createTerm({ api, readBoards, href, setStatus, hasKnowledge, wri
       sideOpen = false;
       if (!phone.matches) ownershipOpen = false;
     }
+    if (cur && route.t !== r.t) cur.sources.clear();
     route = r;
     let boardId = r.board;
     if (!boards.length || !boardId) {
@@ -85,7 +87,7 @@ export function createTerm({ api, readBoards, href, setStatus, hasKnowledge, wri
           if (route.v !== 'activity') { activityNew++; changes.record(ev, store); }
         },
       });
-      cur = { boardId, store, changes };
+      cur = { boardId, store, changes, sources: requestLinks({ api, boardId, changeReply }) };
       activityTimer = setInterval(() => activity?.update(), 1000);
       palette = jumpPalette(paletteItems, 'Jump to a channel or thread', rememberFocus);
     }
@@ -115,6 +117,7 @@ export function createTerm({ api, readBoards, href, setStatus, hasKnowledge, wri
     document.getElementById('chat-footer').inert = false;
     document.getElementById('chat-status').replaceChildren();
     if (!cur) return;
+    cur.sources.clear();
     cur.store.stop();
     cur.changes.dispose();
     root().removeAttribute('data-live-directory');
@@ -317,6 +320,7 @@ export function createTerm({ api, readBoards, href, setStatus, hasKnowledge, wri
           t.labels?.kind === 'knowledge' && h('a', { href: knowledgeHref(cur.boardId, { finding: t.id }), 'data-control': 'open-finding' }, 'Open finding'),
           related('thread', t.id, 'Thread citations'),
           t.task_id && related('task', t.task_id, 'Task citations')), labels(t.labels), root ? message(root, byId) : null, taskChip(taskOf(t.id), t.title),
+        hasLinks?.() && root && !root.deleted && cur.sources.forThread(t, !!writableChannel(st().S.channels, t.channel_path, true)),
         h('div', { class: 't-count' }, h('span', {}, `${replies.length} repl${replies.length === 1 ? 'y' : 'ies'}`)),
         dividers(replies, (m) => m.created_at, (m) => message(m, byId))],
       composer: 'Reply…',

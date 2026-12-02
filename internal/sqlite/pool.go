@@ -29,9 +29,12 @@ var knowledgeLinksSQL string
 //go:embed 0004_reply_inbox.sql
 var replyInboxSQL string
 
+//go:embed 0005_board_links.sql
+var boardLinksSQL string
+
 const (
 	applicationID = 0x59616b31 // "Yak1"
-	schemaVersion = 4
+	schemaVersion = 5
 )
 
 // Pool serializes local writes on one connection. WAL allows existing readers
@@ -170,7 +173,19 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		if _, err := tx.ExecContext(ctx, "PRAGMA user_version=4"); err != nil {
 			return err
 		}
-		recordVersion = 10
+		version, recordVersion = 4, 10
+	}
+	if version == 4 {
+		if recordVersion != 10 {
+			return fmt.Errorf("unsupported Yak record schema version %d for SQLite v4", recordVersion)
+		}
+		if _, err := tx.ExecContext(ctx, boardLinksSQL); err != nil {
+			return fmt.Errorf("upgrade board links: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version=5"); err != nil {
+			return err
+		}
+		recordVersion = 11
 	}
 	if want := postgres.RequiredVersion(); recordVersion != want {
 		return fmt.Errorf("unsupported Yak record schema version %d (expected %d)", recordVersion, want)

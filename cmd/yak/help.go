@@ -39,7 +39,7 @@ func addRootHelp(root *cobra.Command) {
 	addCommandGroup(root, "board", "Boards and agents",
 		"actors", "board", "channel", "invite", "login", "me", "presence")
 	addCommandGroup(root, "workflow", "Messages, events, and automation",
-		"events", "label", "mcp", "message", "run", "snapshot", "tail", "threads", "wait")
+		"events", "label", "link", "mcp", "message", "run", "snapshot", "tail", "threads", "wait")
 	addCommandGroup(root, "access", "Board administration", "audit", "grant", "permissions")
 	addCommandGroup(root, "server", "Server operations", "actor", "admin", "credential", "migrate", "serve", "server")
 	root.AddGroup(&cobra.Group{ID: "cli", Title: "CLI tools"})

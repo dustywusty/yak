@@ -13,7 +13,8 @@ import (
 	"github.com/dustywusty/yak/internal/sqlite"
 )
 
-func TestKnowledgeHTTP(t *testing.T) {
+func localBoardHTTP(t *testing.T) (string, func(string, string, string, any, int) map[string]any) {
+	t.Helper()
 	db, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "board.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +48,11 @@ func TestKnowledgeHTTP(t *testing.T) {
 		}
 		return obj
 	}
-	base := "/v1/boards/" + local.BoardID
+	return "/v1/boards/" + local.BoardID, do
+}
+
+func TestKnowledgeHTTP(t *testing.T) {
+	base, do := localBoardHTTP(t)
 	folder := base + "/knowledge"
 	note := map[string]any{"channel": "general", "title": "Queue sampling", "summary": "Compare two samples before attributing a spike.", "tags": []string{"queue", "sampling"}}
 	do("POST", folder, "", note, 400)

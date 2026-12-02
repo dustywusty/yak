@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ReplyAction",
+  "type": "object",
+  "properties": {
+    "action": {
+      "enum": [
+        "draft",
+        "queue",
+        "verify",
+        "take",
+        "release",
+        "confirm"
+      ]
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "text": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "direct_ask": {
+      "type": "boolean"
+    },
+    "evidence_url": {
+      "type": "string",
+      "format": "uri"
+    },
+    "receipt_url": {
+      "type": "string",
+      "format": "uri"
+    }
+  },
+  "required": [
+    "action",
+    "revision"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "enum": [
+              "draft",
+              "verify"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "text",
+          "direct_ask"
+        ],
+        "properties": {
+          "direct_ask": {
+            "const": true
+          },
+          "text": {
+            "pattern": "\\S"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "verify"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "evidence_url"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "confirm"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "receipt_url"
+        ]
+      }
+    }
+  ]
+}

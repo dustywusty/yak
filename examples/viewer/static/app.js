@@ -394,9 +394,12 @@ function writableChannel(channels, path, task = false) {
   return channels.find(c => (!path || path === c.path) && scopes.every(s => c.caller_capabilities?.includes(s)));
 }
 const hasKnowledge = () => !!S.server?.capabilities?.includes('yak.knowledge');
-const skins = createSkins({ api, setStatus, hasKnowledge, writableChannel, onUnauthorized: () => needToken(UNAUTHORIZED) });
+const hasLinks = () => !!S.server?.capabilities?.includes('yak.links');
+const changeReply = (board, link, body, key) => write('POST', `/v1/boards/${encodeURIComponent(board)}/links/${encodeURIComponent(link)}/reply`, body, { 'Idempotency-Key': key });
+const skins = createSkins({ api, setStatus, hasKnowledge, hasLinks, changeReply, writableChannel,
+ onUnauthorized: () => needToken(UNAUTHORIZED) });
 const term = createTerm({
-  api, readBoards: signal => listBoards(api, signal), href, setStatus, hasKnowledge, writableChannel,
+  api, readBoards: signal => listBoards(api, signal), href, setStatus, hasKnowledge, hasLinks, changeReply, writableChannel,
   composeChat: destination => chatComposer.render(destination), onUnauthorized: () => needToken(UNAUTHORIZED), onForget: forget, liveEl: $('live'),
   onBoardUnavailable: (boardId) => {
     const r = parseRoute();
@@ -430,7 +433,7 @@ async function write(method, path, body, headers = {}, options = {}) {
   const timeout = setTimeout(() => controller.abort(), 10000);
   try {
     const requestMono = performance.now();
-    const res = await fetch(path, { method, headers: { ...headers, Authorization: `Bearer ${S.token}`, Accept: 'application/json', ...(body != null ? { 'Content-Type': 'application/json' } : {}) }, body: body == null ? undefined : stringifyWireJSON(body), credentials: 'omit', cache: 'no-store', signal: controller.signal, ...options });
+    const res = await fetch(path, { method, headers: { ...headers, Authorization: `Bearer ${S.token}`, Accept: 'application/json', ...(body != null ? { 'Content-Type': 'application/json' } : {}) }, body: body == null ? undefined : stringifyWireJSON(body, path.endsWith('/reply') ? 'revision' : 'expect_brief_revision'), credentials: 'omit', cache: 'no-store', signal: controller.signal, ...options });
     if (!res.ok) {
       // A known HTTP rejection stays known even if its problem body is lost.
       const problem = await res.text().then(parseWireJSON).catch(() => null);

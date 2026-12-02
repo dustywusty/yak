@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BoardLink",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "thread_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "task_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "title": {
+      "type": "string"
+    },
+    "channel": {
+      "type": "string",
+      "minLength": 1
+    },
+    "url": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https?://",
+      "description": "Absolute HTTP(S) permalink without embedded credentials, up to 2048 UTF-8 bytes."
+    },
+    "relation": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,59}$"
+    },
+    "recipient": {
+      "type": "string",
+      "maxLength": 256,
+      "description": "Exact recipient identifier, up to 256 UTF-8 bytes."
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "reference",
+        "waiting",
+        "replied"
+      ]
+    },
+    "last_reply": {
+      "type": "string"
+    },
+    "replied_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "replied_by": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "delivery": {
+      "enum": [
+        "",
+        "draft",
+        "queued",
+        "sending",
+        "sent"
+      ]
+    },
+    "draft": {
+      "type": "string"
+    },
+    "evidence_url": {
+      "type": "string"
+    },
+    "sender_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "receipt_url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "thread_id",
+    "task_id",
+    "title",
+    "channel",
+    "url",
+    "relation",
+    "recipient",
+    "state",
+    "last_reply",
+    "replied_at",
+    "replied_by",
+    "revision",
+    "delivery",
+    "draft",
+    "evidence_url",
+    "sender_id",
+    "receipt_url"
+  ]
+}
