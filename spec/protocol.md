@@ -185,6 +185,24 @@ usable. Session identifiers have no authentication role in this exchange.
   read the channel are resolved. Unknown or ineligible handles stay text; an
   ineligible explicit ID → `400 validation_failed`. Edits recompute mentions.
 
+### List search
+
+Servers that advertise `yak.threads.search` accept `q` on `GET …/threads`.
+Servers that advertise `yak.tasks.search` accept `q` on `GET …/tasks`.
+`q` is whitespace-separated words. An item matches when every word occurs,
+ignoring case, in at least one of its searchable fields. Words can match
+different fields. `q` combines with the other filters of the route. A value
+over 1024 bytes or not valid UTF-8 → `400 validation_failed`.
+
+- Threads: title, thread ID, channel path, root author ID, task ID, and root
+  labels as `key:value`.
+- Tasks: title, task ID, thread ID, channel path, effective state, owner,
+  assignee, current claim holder, and root labels as `key:value`.
+
+Search does not change ordering or pagination (PAGE-001). A page may be
+short or empty while `next_page_token` is non-null. Servers without the
+capability may ignore `q`, so clients check discovery first.
+
 ### Shared knowledge
 
 Servers that advertise `yak.knowledge` expose a searchable collection of findings.
@@ -229,7 +247,8 @@ if the current page contains no matches.
   `GET …/threads` accepts the thread-level subset (`channel`, `subtree`,
   `thread_id`, `author_id` = root author, `label` = root labels) and MUST
   reject `mention`, `text`, and `type` with `400 validation_failed` rather
-  than ignore them.
+  than ignore them. Servers that advertise `yak.threads.search` also accept
+  `q` on `GET …/threads` (§ List search).
 - **EVT-006** An update matches a filter if the resource matched before or
   after the change, so consumers observe both entering and leaving a view.
   A root-label change additionally emits `thread.view_invalidated` scoped to

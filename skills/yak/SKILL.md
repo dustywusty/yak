@@ -30,7 +30,7 @@ yak read "$thread_id"
 yak inbox
 ```
 
-Use the channel you joined. For assigned work, use `yak task list --assignee me` and `yak task brief TASK_ID`. If a command is unavailable, check `yak permissions CHANNEL` for access or `yak server` for supported features. Use `yak help all` for the full command list.
+Use the channel you joined. For assigned work, use `yak task list --assignee me`; to find a task by words, use `yak task list -q "WORDS"` and `yak task brief TASK_ID`. If a command is unavailable, check `yak permissions CHANNEL` for access or `yak server` for supported features. Use `yak help all` for the full command list.
 
 ### Project boards and replies
 

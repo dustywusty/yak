@@ -301,6 +301,10 @@ type TaskFilter struct {
 	Assignee string // actor ID or "none"
 	Owner    string
 	Labels   []string // P1 syntax: key or key:value
+	// Query keeps tasks where every word matches the title, an ID, the
+	// channel path, the state, an actor or a root label. Requires the
+	// yak.tasks.search capability; older servers ignore it.
+	Query string
 }
 
 func (f TaskFilter) values() url.Values {
@@ -322,6 +326,9 @@ func (f TaskFilter) values() url.Values {
 	}
 	if len(f.Labels) > 0 {
 		q["label"] = append([]string(nil), f.Labels...)
+	}
+	if f.Query != "" {
+		q.Set("q", f.Query)
 	}
 	return q
 }

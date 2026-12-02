@@ -85,6 +85,7 @@ body:not([data-view]) #board-change, body[data-view=login] #board-change { displ
 .nav a.sel { color: var(--yak-text); font-weight: 650; text-decoration: underline; text-decoration-thickness: 2px; text-decoration-color: var(--yak-accent); }
 .live { width: min(860px, 100%); margin: 0 auto; padding: .8rem 16px; flex: 1; min-height: 0; overflow-y: auto; }
 .feed-bar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .6rem; }
+.feed-bar #feed-q { width: auto; flex: 1 1 12rem; min-height: 28px; padding: .3rem .55rem; }
 select { font: inherit; color: inherit; background: var(--yak-panel); border: 1px solid var(--yak-control-border); border-radius: 6px; padding: .25rem .4rem; max-width: 100%; }
 .feed .snippet { white-space: pre-wrap; overflow-wrap: anywhere; font-size: max(12px, .9em); margin-top: .15rem; max-height: 4.4em; overflow: hidden; }
 .feed .meta .actor { font-weight: 600; }

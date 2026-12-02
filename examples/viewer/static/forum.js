@@ -3,6 +3,7 @@ import { elapsed, waitingReasons } from './agent-activity.js';
 import { knowledgeHref } from './knowledge-route.js';
 import { h } from './skin-kit.js';
 import { requestLinks } from './request-links.js';
+import { searchBox, searchWords, matchThread, replaceHashParams, rememberSearchFocus } from './search.js';
 
 const unavailableThread = 'Thread unavailable.';
 const date = (ts) => h('time', { datetime: ts }, new Date(ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }));
@@ -21,6 +22,7 @@ export function forum(root, { boardId, route, hasKnowledge, hasLinks, api, chang
     if (ch) q.set('ch', ch);
     if (t) q.set('t', t);
     if (task) q.set('section', 'task');
+    if (!t && route.q) q.set('q', route.q);
     return '#/forum?' + q;
   };
   function reset() {
@@ -95,6 +97,7 @@ export function forum(root, { boardId, route, hasKnowledge, hasLinks, api, chang
   }
   function render(st) {
     if (!ready || !st.S.cursor) return;
+    const restoreSearch = rememberSearchFocus(root);
     const focused = root.contains(document.activeElement) ? document.activeElement : null;
     const focusedCard = focused?.closest('.f-summary[data-thread]');
     const focusRegion = ['.f-head', '.f-directory', '.f-content'].find(selector => focused?.closest(selector));
@@ -106,7 +109,9 @@ export function forum(root, { boardId, route, hasKnowledge, hasLinks, api, chang
     const validChannel = !ch || channels.some(c => c.path === ch);
     const returnToIndex = () => h('a', { href: href(validChannel ? ch : null) },
       validChannel && ch ? `Return to #${ch} index` : 'Return to thread index');
-    const threads = route.t ? [] : [...st.S.threads.values()].filter(t => !deniedThreads.has(t.id) && (!ch || t.channel_path === ch))
+    const inChannel = route.t ? [] : [...st.S.threads.values()].filter(t => !deniedThreads.has(t.id) && (!ch || t.channel_path === ch));
+    const words = searchWords(route.q);
+    const threads = inChannel.filter(t => matchThread(st, words, t))
       .sort((a,b) => b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id));
     const directory = h('nav', { class: 'f-directory', 'aria-label': 'Channel directory' },
       h('h2', {}, 'Channels'), h('ul', {}, channels.map(c => h('li', { 'data-live-channel': c.path },
@@ -148,7 +153,11 @@ export function forum(root, { boardId, route, hasKnowledge, hasLinks, api, chang
         if (!posts.length) section.append(h('p', {}, 'No posts.'));
       }
     } else {
-      section.append(h('h2', {}, ch ? '#' + ch : 'All threads', h('small', {}, count(threads.length, 'thread'))));
+      section.append(h('h2', {}, ch ? '#' + ch : 'All threads', h('small', {},
+        route.q ? `${threads.length} of ${count(inChannel.length, 'thread')}` : count(threads.length, 'thread'))));
+      section.append(h('div', { class: 'f-search', role: 'search' }, searchBox({ label: 'Search threads', value: route.q,
+        onInput: (q) => { route = { ...route, q: q.trim() ? q : '' }; replaceHashParams({ q: route.q }); render(st); } }),
+        route.q && h('a', { href: '#/forum?' + new URLSearchParams({ b: boardId, ...(ch ? { ch } : {}) }), class: 'f-clear' }, 'Clear filters')));
       if (ch && hasKnowledge()) section.append(h('p', {}, related('channel', ch, 'Findings citing this channel')));
       for (const t of threads) {
         const opening = st.S.msgs.get(t.id)?.get(t.root_message_id);
@@ -159,7 +168,7 @@ export function forum(root, { boardId, route, hasKnowledge, hasLinks, api, chang
             date(t.updated_at), taskLink(t)),
           opening && !opening.deleted && h('p', {}, opening.text)));
       }
-      if (!threads.length) section.append(h('p', {}, 'No threads.'));
+      if (!threads.length) section.append(h('p', {}, route.q ? 'No threads match these filters.' : 'No threads.'));
     }
     section.firstChild.tabIndex = -1;
     root.replaceChildren(h('div', { class: 'f-page' },
@@ -184,6 +193,8 @@ export function forum(root, { boardId, route, hasKnowledge, hasLinks, api, chang
       const card = section.querySelector(`.f-summary[data-thread="${CSS.escape(focusedCard.dataset.thread)}"]`);
       const control = card?.querySelector(`[data-control="${focused.dataset.control}"]`);
       (control || section.firstChild).focus({ preventScroll: true });
+    } else if (focused?.matches('input[data-page-search]')) {
+      restoreSearch();
     } else if (focusRegion) {
       const candidates = [...root.querySelector(focusRegion).querySelectorAll('a,button,h2')];
       const next = candidates.find(el => el.tagName === focused.tagName && el.textContent === focused.textContent && el.href === focused.href) ||
@@ -195,7 +206,10 @@ export function forum(root, { boardId, route, hasKnowledge, hasLinks, api, chang
     render,
     navigate(next, st) {
       const target = targetsTask();
-      if (next.t === route.t && next.ch === route.ch && next.m === route.m && taskTarget === target) return;
+      if (next.t === route.t && next.ch === route.ch && next.m === route.m && taskTarget === target) {
+        if ((next.q || '') !== (route.q || '')) { route = next; render(st); }
+        return;
+      }
       taskTarget = target;
       reset(); route = next; focusHeading = true; root.scrollTop = 0; render(st);
     },

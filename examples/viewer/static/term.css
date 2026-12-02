@@ -275,3 +275,10 @@ kbd { font: inherit; padding: 0 .3rem; border: 1px solid var(--yak-border); bord
   .t-head .t-close, .t-head .t-map-link { flex: none; }
   .t-head .t-close span { display: none; }
 }
+
+/* Thread search in the channel header. */
+.t-head .t-search { flex: 0 1 15rem; min-width: 8rem; min-height: 2rem; padding: .3rem .55rem; border: 1px solid var(--yak-control-border); border-radius: 4px; background: var(--yak-raised); color: var(--yak-text); font: .85rem/1.4 ui-monospace, monospace; }
+@media (max-width: 700px) {
+  .t-head:has(.t-search) { flex-wrap: wrap; row-gap: .45rem; }
+  .t-head .t-search { order: 3; flex: 1 0 100%; }
+}

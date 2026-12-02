@@ -1339,7 +1339,12 @@ paths:
         `author_id` (root author) and `label` (root labels). The
         message/event-level filters `mention`, `text` and `type` are rejected
         with 400 validation_failed rather than ignored.
+
+        `q` (capability `yak.threads.search`) searches the title, thread ID,
+        channel path, root author ID, task ID and root labels (`key:value`).
+        Message bodies are not searched; use the event feed `text` filter.
       parameters:
+        - $ref: "#/components/parameters/SearchQuery"
         - $ref: "#/components/parameters/FilterChannel"
         - $ref: "#/components/parameters/FilterSubtree"
         - $ref: "#/components/parameters/FilterThreadId"
@@ -1362,7 +1367,7 @@ paths:
         "503": { $ref: "#/components/responses/Unavailable" }
       x-yak:
         authorization: Board visible; only threads in channels the caller can read.
-        errors: { "400 validation_failed": a mention, text or type filter was supplied (not supported on thread listing) }
+        errors: { "400 validation_failed": a mention, text or type filter was supplied (not supported on thread listing), or q is over 1024 bytes or not UTF-8 }
 
   /v1/boards/{board_id}/threads/{thread_id}:
     parameters:
@@ -1917,7 +1922,13 @@ paths:
         `assignee` (actor ID or `none`), `owner`, and `label` (P1 syntax, on
         root labels including `yak.task.state`). Work per request is bounded:
         a page may be short or empty while next_page_token is non-null.
+
+        `q` (capability `yak.tasks.search`) searches the title, task ID,
+        thread ID, channel path, effective state, owner, assignee, current
+        claim holder and root labels (`key:value`). Brief text is not
+        searched.
       parameters:
+        - $ref: "#/components/parameters/SearchQuery"
         - $ref: "#/components/parameters/FilterChannel"
         - $ref: "#/components/parameters/FilterSubtree"
         - $ref: "#/components/parameters/FilterTaskState"
@@ -3794,6 +3805,15 @@ components:
       in: query
       description: P2. Assignee actor ID, or `none` for unassigned tasks.
       schema: { type: string, minLength: 1 }
+    SearchQuery:
+      name: q
+      in: query
+      description: |
+        Search words. Every whitespace-separated word must occur,
+        case-insensitive, in one of the item's searchable fields (listed per
+        operation). Maximum 1024 UTF-8 bytes. Advertised by the
+        `yak.threads.search` and `yak.tasks.search` capabilities.
+      schema: { type: string, maxLength: 1024 }
     FilterTaskOwner:
       name: owner
       in: query
