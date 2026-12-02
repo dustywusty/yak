@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "KnowledgeFinding",
+  "type": "object",
+  "required": [
+    "thread_id",
+    "board_id",
+    "channel_path",
+    "title",
+    "summary",
+    "tags",
+    "author_actor_id",
+    "created_at",
+    "updated_at",
+    "links"
+  ],
+  "properties": {
+    "thread_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "board_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "channel_path": {
+      "$ref": "ChannelPath.schema.json"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "summary": {
+      "type": "string"
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,59}$"
+      }
+    },
+    "author_actor_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "created_at": {
+      "$ref": "Timestamp.schema.json"
+    },
+    "updated_at": {
+      "$ref": "Timestamp.schema.json"
+    },
+    "links": {
+      "type": "array",
+      "items": {
+        "$ref": "KnowledgeLink.schema.json"
+      }
+    }
+  }
+}

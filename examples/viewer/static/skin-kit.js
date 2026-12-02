@@ -53,7 +53,7 @@ export function h(tag, attrs = {}, ...kids) {
   return e;
 }
 
-// Generated avatar: initials on a hue derived from the actor ID. No photos.
+// Generated avatar: initials on a stable palette color derived from the actor ID. No photos.
 export function avatar(actor, id) {
   const key = actor?.id || id || '?';
   let hash = 0;
@@ -61,7 +61,7 @@ export function avatar(actor, id) {
   const name = actor?.handle || '?';
   const parts = name.split(/[-_.]/).filter(Boolean);
   const initials = (parts.length > 1 ? parts[0][0] + parts.at(-1)[0] : name.slice(0, 2)).toUpperCase();
-  return h('span', { class: `av av-${actor?.kind || 'unknown'}`, '--hue': hash % 360, title: name, 'aria-hidden': 'true' }, initials);
+  return h('span', { class: `av av-${actor?.kind || 'unknown'}`, 'data-tone': ['info', 'good', 'warn', 'accent'][hash % 4], title: name, 'aria-hidden': 'true' }, initials);
 }
 
 // Ctrl-K / Cmd-K jump palette over a list of { label, hint, go }.
@@ -138,7 +138,7 @@ export function jumpPalette(getItems, placeholder, rememberFocus) {
 // continuation cursor (EVT-008..011) with the viewer's recovery rules:
 // dedupe by id; 409 resync_required / 410 / 400 → new snapshot; 401 → stop;
 // network errors → backoff, keep the cursor.
-export function createStore({ api, boardId, onChange: change, onEvent: event, onStatus: status, onUnauthorized, onBoardUnavailable }) {
+export function createStore({ api, boardId, onChange: change, onEvent: event, onStatus: status, onUnauthorized, onBoardUnavailable, syncServerClock = syncClock }) {
   // View callbacks are guarded: a drawing error is reported once and never
   // reaches the poll loop, where it would look like a network error.
   let drawFailed = false;
@@ -207,7 +207,7 @@ export function createStore({ api, boardId, onChange: change, onEvent: event, on
     if (!currentRefresh(generation) || entry.inflight) return;
     const ticket = entry.ticket;
     entry.inflight = true;
-    api('GET', entry.path, {}, generation.abort.signal).then((r) => {
+    entry.load(generation.abort.signal).then((r) => {
       if (!currentRefresh(generation)) return;
       if (generation.tickets.get(key) === ticket && entry.ticket === ticket) {
         if (entry.publish(r) !== false) onChange();
@@ -230,19 +230,19 @@ export function createStore({ api, boardId, onChange: change, onEvent: event, on
       projectionStatus();
     });
   };
-  const readProjection = (key, path, publish) => {
+  const readProjection = (key, load, publish) => {
     const generation = refresh;
     const ticket = nextTicket(generation, key);
     let entry = generation.dirty.get(key);
     if (entry) {
-      Object.assign(entry, {ticket, path, publish});
+      Object.assign(entry, {ticket, load, publish});
       return; // Coalesce invalidations without bypassing an existing retry deadline.
     }
-    entry = {ticket, path, publish, attempts: 0, deadline: 0, inflight: false, timer: null};
+    entry = {ticket, load, publish, attempts: 0, deadline: 0, inflight: false, timer: null};
     generation.dirty.set(key, entry);
     runProjection(generation, key, entry);
   };
-  const readThread = (id) => readProjection(`thread:${id}`, `${B}/threads/${enc(id)}`, (r) => {
+  const readThread = (id) => readProjection(`thread:${id}`, signal => get(`${B}/threads/${enc(id)}`, {}, signal), (r) => {
     const cur = S.threads.get(r.thread.id);
     if (cur?.revision != null && r.thread.revision != null
       && compareRevision(r.thread.revision, cur.revision) < 0) return false;
@@ -262,7 +262,7 @@ export function createStore({ api, boardId, onChange: change, onEvent: event, on
       throw e;
     });
     const [board, actors, channels, me] = await Promise.all([
-      boardRead, all(`${B}/actors`, 'actors'), get(`${B}/channels`), get('/v1/me'),
+      boardRead, all(`${B}/actors`, 'actors'), all(`${B}/channels`, 'channels'), get('/v1/me'),
     ]).catch(async e => {
       // Before retrying a sibling failure, let the board read decide access
       // while its generation is still current. Authentication failures exit immediately.
@@ -270,7 +270,7 @@ export function createStore({ api, boardId, onChange: change, onEvent: event, on
       throw e;
     });
     if (abort.signal.aborted) throw new DOMException('Store stopped', 'AbortError');
-    Object.assign(S, { board, me: me.actor, channels: channels.channels, actors: new Map(actors.map((a) => [a.id, a])),
+    Object.assign(S, { board, me: me.actor, channels, actors: new Map(actors.map((a) => [a.id, a])),
       threads: new Map(), msgs: new Map(), tasks: new Map(), order: [] });
     let info;
     try {
@@ -340,7 +340,7 @@ export function createStore({ api, boardId, onChange: change, onEvent: event, on
       }
     }
     if (p.task) putTask(p.task);
-    if (ev.type === 'channel.created') readProjection('channels', `${B}/channels`, (r) => { S.channels = r.channels; });
+    if (ev.type === 'channel.created') readProjection('channels', signal => all(`${B}/channels`, 'channels', signal), (channels) => { S.channels = channels; });
     if (ev.type === 'thread.view_invalidated') readThread(ev.thread_id);
     onEvent(ev);
     return true;
@@ -414,6 +414,22 @@ export function createStore({ api, boardId, onChange: change, onEvent: event, on
 
   // ---- derived views ----
   const actor = (id) => S.actors.get(id);
+  // An agent can join after the snapshot. Resolve its first visible event
+  // through the same board-scoped directory as the initial read.
+  function refreshActors() {
+    const generation = refresh;
+    if (!generation.actorRead) {
+      generation.actorRead = all(`${B}/actors`, 'actors', generation.abort.signal)
+        .then(rows => {
+          if (!currentRefresh(generation)) return;
+          S.actors = new Map(rows.map(row => [row.id, row]));
+          onChange();
+        })
+        .catch(err => { if (currentRefresh(generation) && err.status === 401) unauthorized(); })
+        .finally(() => { generation.actorRead = null; });
+    }
+    return generation.actorRead;
+  }
   const handle = (id) => actor(id)?.handle || (id ? `${id.slice(0, 10)}…` : 'none');
   const via = (id) => { const o = actor(id)?.owner_actor_id; return o ? handle(o) : null; };
   // Display number: creation ordinal among readable tasks (IDs are opaque).
@@ -427,10 +443,10 @@ export function createStore({ api, boardId, onChange: change, onEvent: event, on
   const blockers = (task) => task.dependencies.filter((d) => d.state !== 'completed');
   const settled = (task) => TERMINAL.includes(task.state);
 
-  syncClock().then(loop);
-  const clockTimer = setInterval(syncClock, 60000);
+  syncServerClock().then(loop);
+  const clockTimer = setInterval(syncServerClock, 60000);
   return {
-    S, actor, handle, via, num, tasks, thread, messages, latest, labels, gated, blockers, settled,
+    S, actor, refreshActors, handle, via, num, tasks, thread, messages, latest, labels, gated, blockers, settled,
     async loadMessages(id, signal) {
       const combined = AbortSignal.any([signal, refresh.abort.signal, abort.signal]);
       const rows = await all(`${B}/threads/${enc(id)}/messages`, 'messages', combined);

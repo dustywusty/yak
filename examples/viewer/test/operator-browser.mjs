@@ -270,9 +270,9 @@ async function op17030ConfirmationValuesCase() {
  console.log(`OP17-030 executed ${assertions} assertions across ${fixtures} fresh fixtures`);
 }
 // CDP input invokes browser default actions, unlike dispatchEvent(KeyboardEvent).
-async function op17027Enter() {
+async function op17027Enter(modifiers = 0) {
  for(const type of ['keyDown','keyUp']) {
-  const result=await cmd('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13,text:type==='keyDown'?'\r':undefined});
+  const result=await cmd('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',modifiers,windowsVirtualKeyCode:13,nativeVirtualKeyCode:13,text:type==='keyDown'?'\r':undefined});
   if(result.error)throw new Error(`OP17-027 native Enter failed: ${JSON.stringify(result.error)}`);
  }
  await sleep(150); // Let implicit submission and asynchronous write capture settle.
@@ -557,7 +557,9 @@ async function sessionDirectoryCase() {
   await login();
   await until(broad);
   await ev("window.__releaseDirectory();new Promise(resolve => setTimeout(resolve, 0))");
-  await ev("document.querySelector('[data-control=theme]').click()");
+  // Exercise a fresh Chat render before examining the cached directory.
+  await ev("window.__beforeDirectoryCheck = window.__op.snapshots; window.__op.resync = true");
+  await until("window.__op.snapshots > window.__beforeDirectoryCheck && !!document.querySelector('.t-boardsel')");
   check(`late directory completion from ${path} preserves the replacement selection and URL`,
    await ev(broad) && await ev("document.querySelector('.t-boardsel').value==='brd_test' && !document.querySelector('#board-list a')") && await ev('location.hash') === route);
  }
@@ -1512,7 +1514,7 @@ async function gateProjectionCase() {
    document.querySelector('.t-text')?.textContent==='<script>window.pwned=1</script>'`;
   await until(rendered);
   check(variant+' returned Chat updated from events',await ev('window.__op.snapshots')===generation);
-  await ev("document.querySelector('a[aria-label=\"Close thread\"]').click()");
+  await ev("document.querySelector('a[aria-label=\"Back to channel\"]').click()");
   await until(`document.querySelector('.t-title') && (${rendered})`);
   await ev("document.querySelector('.t-title').click();window.__op.resync=true");
   await until(`window.__op.snapshots===${generation+1} && !!document.querySelector('.t-h1') && (${rendered})`);
@@ -2226,6 +2228,81 @@ async function gateWorkspaceCase() {
   }
  } finally { await cmd('Emulation.clearDeviceMetricsOverride'); }
 }
+async function knowledgeOperatorCase() {
+  await freshIdentityFixture();
+  await ev(`{
+    const original = window.fetch;
+    const root = '/v1/boards/brd_test/knowledge';
+    const T = window.__op;
+    T.findings = [];
+    T.capture = [];
+    T.dropSave = true;
+    const json = (value, status=200) => new Response(JSON.stringify(value), {status, headers:{Date:new Date().toUTCString()}});
+    window.fetch = async (url, opts={}) => {
+      const path = new URL(url,location.href).pathname;
+      if (path === '/v1/server') {
+        const data = await (await original(url,opts)).json();
+        data.capabilities.push('yak.knowledge'); return json(data);
+      }
+      if (path.endsWith('/threads/th_note')) return json({thread:{...T.thread,title:'Receipt saved',id:'th_note',labels:{kind:'knowledge'},task_id:null}});
+      if (!path.startsWith(root)) return original(url,opts);
+      if (opts.method === 'POST') {
+        const body=JSON.parse(opts.body);
+        T.capture.push({path,body,headers:opts.headers});
+        if (path === root) {
+          if (!T.findings.length) T.findings.push({...body,board_id:'brd_test',channel_path:body.channel,thread_id:'th_note',created_at:new Date().toISOString(),author_actor_id:'a'});
+          if (T.dropSave) {T.dropSave=false; throw new TypeError('lost response');}
+        } else T.findings[0].links.push(...body.links);
+        return json(T.findings[0],path===root?201:200);
+      }
+      if (path===root) return json({findings:T.findings,next_page_token:null});
+      return json({finding:T.findings[0],messages:[],next_page_token:null});
+    };
+    document.querySelector('#operator-login').checked=true;
+    document.querySelector('#token').value='synthetic-knowledge';
+    document.querySelector('#login-form').requestSubmit();
+  }`);
+  await until("document.body.dataset.operator==='true'");
+  await ev("location.hash='#/knowledge?b=brd_test'");
+  await until("!!document.querySelector('.k-controls button')");
+  await click('New finding','.k-controls');
+  const field = label => `document.querySelector('.op-workspace [aria-label="${label}"]')`;
+  await until("document.activeElement.getAttribute('aria-label')==='Finding title'");
+  await ev(`${field('Finding title')}.value='Receipt saved'; ${field('Summary')}.value='Recover with the original key.';
+    ${field('Tags')}.value='Storage, retry'; ${field('References')}.value='https://example.org/ticket\\n#/forum?b=brd_test&t=th&section=task';`);
+  await click('Close');
+  await click('New finding','.k-controls');
+  await until(`${field('Summary')}?.value==='Recover with the original key.'`);
+  await click('Save finding');
+  await until("document.querySelector('.op-pending')?.textContent.includes('Retry same intent')");
+  await ev(`${field('Summary')}.value='Draft edited after submit'; ${field('Summary')}.dispatchEvent(new Event('input'));`);
+  await click('Retry same intent');
+  await until("!!document.querySelector('.op-pending a')");
+  check('Uncertain save retries the original receipt, values and normalized typed sources', await ev(`(() => {
+    const [a,b]=window.__op.capture;
+    return !!a.headers['Idempotency-Key'] && a.headers['Idempotency-Key'] === b.headers['Idempotency-Key'] &&
+      !!a.headers['Yak-Run-Id'] && JSON.stringify(a.body)===JSON.stringify(b.body) && a.body.tags.join()==='storage,retry' &&
+      a.body.links[1].kind==='task' && a.body.links[1].target==='t' && window.__op.findings.length===1 &&
+      ${field('Summary')}.value==='Draft edited after submit';
+  })()`));
+  await ev("document.querySelector('.op-pending a').click()");
+  await until("document.querySelector('.k-title')?.textContent==='Receipt saved'");
+  await click('Add references','.k-reader');
+  await until(`document.activeElement===${field('References')}`);
+  await ev(`${field('References')}.value='#ops\\nmessage:root'`);
+  await click('Save references');
+  await until("window.__op.capture.length===3 && window.__op.findings[0].links.length===4");
+  check('Add references uses a separate keyed intent for the same finding', await ev(`(() => {
+    const [a,,c]=window.__op.capture;
+    return c.path.endsWith('/knowledge/th_note/links') && c.headers['Idempotency-Key']!==a.headers['Idempotency-Key'] &&
+      c.body.links[0].kind==='channel' && c.body.links[1].kind==='message';
+  })()`));
+  await click('Close');
+  await ev("window.__op.permissions=['read']");
+  await click('New finding','.k-controls');
+  await until("document.querySelector('.op-workspace')?.textContent.includes('Posting permission is required')");
+  check('Fresh channel permissions prevent writing', await ev("!document.querySelector('.op-finding') && window.__op.capture.length===3"));
+}
 async function forumOperatorCase() {
  await freshIdentityFixture();
  await ev("document.querySelector('#operator-login').checked=true;document.querySelector('#token').value='synthetic-forum';document.querySelector('#login-form').requestSubmit()");
@@ -2394,7 +2471,226 @@ async function op17004PagehideCase() {
  assert('required variants executed',assertions>=18);assert('no unhandled browser exceptions',errors.length===0);
  console.log(`OP17-004 executed ${assertions} assertions across 4 fresh fixtures`);
 }
-const operatorCases = new Map([['board-response-order', boardResponseOrderCase], ['board-access-recovery', boardAccessRecoveryCase], ['session-directory', sessionDirectoryCase], ['recovery-races', recoveryRacesCase], ['partial-approval-focus', partialApprovalFocusCase], ['session-feedback', sessionFeedbackCase], ['token-feedback', tokenFeedbackCase], ['stale-gate', staleGateCase], ['gate-workspace', gateWorkspaceCase], ['gate-projection', gateProjectionCase], ['refresh-selection', refreshSelectionCase], ['OP17-004', op17004PagehideCase], ['OP17-028', op17028PreviewCase], ['OP17-032', op17032AutomaticRenewalCase], ['OP17-033', op17033ConflictCase], ['OP17-030', op17030ConfirmationValuesCase], ['OP17-027', op17027NativeEnterCase], ['OP17-026', op17026ConfirmationCase], ['OP17-031', op17031ConditionalLabelsCase], ['OP17-044', op17044WireCase], ['forum-operator', forumOperatorCase], ['OP17-024', op17024ProjectionRetryCase], ['OP17-013', op17013ProjectionCase], ['OP17-010', op17010StoreActorsCase], ['OP17-021', op17021ActorRetryCase], ['OP17-009', op17009ActorPaginationCase], ['OP17-036', briefGenerationCase], ['OP17-020', gateEvidenceCase], ['OP17-035', labelOpcodeCase], ['OP17-019', cosmeticReceiptCase], ['OP17-018', delayedDraftCase], ['OP17-007', refreshDiscoveryCase], ['OP17-006', openRaceCase], ['OP17-005', boardSwitchCase], ['OP17-003', identityNavigationCase], ['OP17-029', responseBodyFailureCase], ['OP17-042', renewalClaimViewCase]]);
+async function checkLocalChatSending() {
+  const threadRoute = '#/b/brd_test?ch=ops&t=th', channelRoute = '#/b/brd_test';
+  const writeDraft = async value => ev(`roomField().focus(); roomField().value = ${JSON.stringify(value)}; roomField().dispatchEvent(new Event('input', { bubbles:true }))`);
+  const go = async (hash, draft) => {
+    await ev(`location.hash = ${JSON.stringify(hash)}`);
+    await until(`roomField()?.value === ${JSON.stringify(draft)}`);
+  };
+
+  await writeDraft('Release check');
+  await op17027Enter(8); // Shift+Enter should insert a real newline in the focused textarea.
+  await cmd('Input.insertText', { text:'Ready for @bot to review.' });
+  const channelMessage = 'Release check\nReady for @bot to review.';
+  check('Shift+Enter keeps the channel post multiline without sending', await count() === 0 && await ev(`roomField().value === ${JSON.stringify(channelMessage)}`));
+  await ev("roomField().dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', isComposing:true, bubbles:true, cancelable:true}))");
+  check('Enter during IME composition leaves the message in the composer', await count() === 0 && await ev(`roomField().value === ${JSON.stringify(channelMessage)}`));
+  await op17027Enter();
+  await until("window.__op.writes.length && roomField()?.value === '' && document.querySelector('.t-scroll')?.textContent.includes('Ready for @bot to review.')");
+  const [post] = await ev('window.__op.writes');
+  check('Enter publishes one channel thread with its first line as title and its full text and mention',
+    await count() === 1 && post.method === 'POST' && post.path === '/v1/boards/brd_test/threads' &&
+    post.body.title === 'Release check' && post.body.channel === 'ops' && post.body.text === channelMessage &&
+    JSON.stringify(post.body.mentions) === '["bot"]' && !!post.headers['Idempotency-Key']);
+  check('The channel stays open and Chat sends directly', await ev(`location.hash === ${JSON.stringify(channelRoute)} && !document.querySelector('.op-workspace,.op-confirm')`));
+
+  await writeDraft('Next channel post');
+  await go(threadRoute, 'Reply draft');
+  const replyText = 'Thanks @alice, ready to ship.';
+  await writeDraft(replyText);
+  await ev(`window.__op.enableDraftDelay(); window.__op.draftOutcome='network'; window.__op.delayDraft=true;
+    const send=document.querySelector('[data-control=compose]'); send.click(); send.click();`);
+  await until("typeof window.__op.resolveDraft === 'function'");
+  check('Double-clicking Send in a thread starts exactly one reply', await count() === 2);
+  await writeDraft('A newer reply draft');
+  await go(channelRoute, 'Next channel post');
+  await ev('window.__op.resolveDraft()');
+  await go(threadRoute, 'A newer reply draft');
+  await until("document.querySelector('.t-composer [data-control=retry-send]')?.checkVisibility() && !!document.querySelector('#tm-post-2')");
+  check('Dropping a committed response keeps the newer draft and waits for explicit retry', await count() === 2 && await ev("document.querySelector('#tm-post-2')?.textContent.includes('ready to ship.')"));
+  await ev("const retry=document.querySelector('[data-control=retry-send]'); retry.click(); retry.click()");
+  await until("window.__op.writes.length >= 3 && !document.querySelector('[data-control=retry-send]')?.checkVisibility()");
+  const [,reply,retry] = await ev('window.__op.writes');
+  check('Retry resends the original thread reply, exact mention ID, body, destination and idempotency key',
+    await count() === 3 && reply.method === 'POST' && reply.path === '/v1/boards/brd_test/threads/th/messages' &&
+    reply.body.text === replyText && JSON.stringify(reply.body.mentions) === '["a"]' && !Object.hasOwn(reply.body, 'title') &&
+    !!reply.headers['Idempotency-Key'] && reply.headers['Idempotency-Key'] !== post.headers['Idempotency-Key'] &&
+    JSON.stringify(reply) === JSON.stringify(retry));
+  check('Retry creates just one reply and retains edits made while the send was pending',
+    await ev("window.__op.events.filter(e => e.type === 'message.created').length === 1 && document.querySelectorAll('#tm-post-2').length === 1 && roomField().value === 'A newer reply draft' && !document.querySelector('.op-workspace')"));
+  await go(channelRoute, 'Next channel post');
+}
+
+async function localBrowserSessionCase() {
+  // Exercise the browser side of the local session handshake. The real server
+  // owns the cookie; the fixture only checks the requested credentials mode.
+  function installLocalFixture() {
+    window.__op.enableChatPosts();
+    const upstream = window.fetch;
+    window.fetch = (url, opts = {}) => {
+      const path = new URL(url, location.href).pathname;
+      if (path === '/viewer-config') {
+        window.__launchRemoved = !location.hash.includes('local=');
+        return Promise.resolve(Response.json({ operator: true, local: true }));
+      }
+      if (path === '/v1/server') return upstream(url, opts).then(async response => {
+        const server = await response.json();
+        server.capabilities.push('yak.agent_invites', 'yak.knowledge');
+        return Response.json(server, {headers:response.headers});
+      });
+      if (path === '/local/session') {
+        if (opts.method === 'DELETE') { window.__sessionClosed = true; return Promise.resolve(new Response(null, { status: 204 })); }
+        window.__exchange = { body: JSON.parse(opts.body), credentials: opts.credentials };
+        return Promise.resolve(Response.json({ token: 'synthetic-local-bearer', board_id: 'brd_test' }));
+      }
+      return upstream(url, opts);
+    };
+  }
+  const { result: { identifier } } = await cmd('Page.addScriptToEvaluateOnNewDocument', { source: `(${installLocalFixture})();` });
+  try {
+    await cmd('Page.navigate', { url: 'about:blank' });
+    await cmd('Page.navigate', { url: ORIGIN + '/#local=synthetic-link' });
+    await until("document.body?.dataset.operator === 'true' && document.querySelector('.t-main')");
+    check('Local launch strips the key before discovery, opens the board and keeps the bearer in memory', await ev(`
+      window.__launchRemoved && window.__exchange.body.key === 'synthetic-link' &&
+      window.__exchange.credentials === 'same-origin' && location.hash === '#/b/brd_test' &&
+      !sessionStorage.getItem('yak-viewer-token') && !document.querySelector('#local-access').open &&
+      document.querySelector('#operator-identity').textContent.includes('scopes')`));
+    await ev(`window.roomField = () => document.querySelector('[data-control=chat-draft]');
+      roomField().value = 'Room draft'; roomField().dispatchEvent(new Event('input'));
+      window.beforeSnapshot = window.__op.snapshots; window.__op.resync = true;`);
+    await until("window.__op.snapshots > window.beforeSnapshot && roomField()?.value === 'Room draft'");
+    await ev(`roomField().focus(); roomField().setSelectionRange(3, 6);
+      const picker = document.querySelector('#color-theme'); picker.value = 'mocha'; picker.dispatchEvent(new Event('change'));`);
+    check('A local palette change preserves the active draft, caret and route', await ev(`
+      roomField() === document.activeElement && roomField().value === 'Room draft' && roomField().selectionStart === 3 &&
+      roomField().selectionEnd === 6 && location.hash === '#/b/brd_test' && document.documentElement.dataset.palette === 'mocha'`));
+    await ev("location.hash='#/b/brd_test?ch=ops&t=th'");
+    await until("roomField()?.placeholder.startsWith('Write a reply')");
+    check('A new thread destination starts with a separate draft', await ev("roomField().value === ''"));
+    await ev("roomField().value = 'Reply draft'; roomField().dispatchEvent(new Event('input'));location.hash='#/b/brd_test'");
+    await until("roomField()?.value === 'Room draft'");
+    check('Resnapshot and switching conversations keep separate drafts without a write', await count() === 0);
+    await checkLocalChatSending();
+    await ev("const tools=document.querySelector('#operator-tools'); tools.focus(); tools.click()");
+    await until("!!document.querySelector('.op-local .op-action-list button')");
+    const actions = await ev("[...document.querySelectorAll('.op-action-list button')].map(b => b.textContent)");
+    check('Board actions offers local posting, tasks, knowledge and agent invites without opening every form',
+      ['New thread', 'New task', 'New finding', 'Invite an agent'].every(action => actions.includes(action)) &&
+      await ev("!document.querySelector('.op-destination').open && !document.querySelector('.op-local textarea')"));
+    await click('New task');
+    await until("document.querySelector('.op-local textarea[aria-label=\"Task brief\"]')?.checkVisibility()");
+    check('Operator workspace and native fields follow the chosen color scheme', await ev(`
+      getComputedStyle(document.querySelector('.op-workspace')).colorScheme === 'dark' &&
+      getComputedStyle(document.querySelector('.op-workspace textarea')).colorScheme === 'dark'`));
+    await ev(`document.querySelector('.op-local input[aria-label^="Task title"]').value='Check release';
+      document.querySelector('.op-local textarea[aria-label="Task brief"]').value='Smoke test the installer.'`);
+    await click('Create task');
+    await until("!!document.querySelector('.op-confirm[open]')");
+    check('Task creation still requires confirmation and initially focuses Cancel',
+      await count() === 3 && await ev("document.activeElement.textContent === 'Cancel' && document.querySelector('.op-confirm pre').textContent.includes('Smoke test the installer.')"));
+    await cancel();
+    await click('Back to actions');
+    await click('Invite an agent');
+    check('The invitation targets the selected board and channel', await ev("const command=document.querySelector('.op-local code').textContent; command.includes(\"--board 'brd_test'\") && command.includes(\"--channel 'ops'\")"));
+    await click('Close');
+    check('Closing Board actions restores focus and the channel draft', await ev("document.activeElement.id === 'operator-tools' && roomField().value === 'Next channel post'"));
+    await ev("location.hash='#/b/brd_test?ch=ops&t=th'");
+    await until("!!document.querySelector('#tm-post-2')");
+    await ev("document.querySelector('#operator-tools').focus(); document.querySelector('#operator-tools').click()");
+    await until("!!document.querySelector('.op-local [data-action=messages]')");
+    check('Thread actions put the pending gate before the menu', await ev(`{
+      const gate = document.querySelector('.op-local .op-review');
+      const list = document.querySelector('.op-action-list');
+      gate.innerText.includes('Approve and unblock') && !!(gate.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING)
+    }`));
+    await ev("document.querySelector('.op-destination summary').click()");
+    check('Change reveals the actual board, channel and thread', await ev(`
+      ['brd_test','ops','th'].every((value,index) => document.querySelectorAll('.op-destination select')[index]?.value === value)`));
+    await click('Refresh permissions and state');
+    await until("!!document.querySelector('.op-local [data-action=messages]')");
+    await click('Manage messages');
+    check('Message maintenance opens one selected message at a time', await ev("document.querySelector('.op-local select[aria-label=\"Message to manage\"]')?.options.length === 2 && document.querySelectorAll('.op-local .op-message').length === 1"));
+    await cmd('Input.dispatchKeyEvent', {type:'keyDown', key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
+    await cmd('Input.dispatchKeyEvent', {type:'keyUp', key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
+    await until("!document.querySelector('.op-workspace')");
+    check('Escape leaves the thread and its draft intact and returns to the trigger', await count() === 3 &&
+      await ev("document.activeElement.id === 'operator-tools' && roomField().value === 'A newer reply draft' && location.hash.includes('t=th')"));
+    await ev("document.querySelector('#operator-tools').click()");
+    await until("!!document.querySelector('.op-local .op-action-list')");
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await cmd('Input.dispatchMouseEvent', {type, x:1, y:1, button:'left', clickCount:1});
+    }
+    await until("!document.querySelector('.op-workspace')");
+    check('Clicking the backdrop closes the menu and retains the draft', await count() === 3 &&
+      await ev("document.activeElement.id === 'operator-tools' && roomField().value === 'A newer reply draft'"));
+    await ev("document.querySelector('[data-control=map]').click()");
+    await until("!!document.querySelector('.map-task')");
+    await cmd('Page.reload');
+    await until("document.body?.dataset.operator === 'true' && document.querySelector('.map-task')");
+    check('Refresh exchanges the browser session and preserves the selected view', await ev(`
+      Object.keys(window.__exchange.body).length === 0 && window.__exchange.credentials === 'same-origin' &&
+      !sessionStorage.getItem('yak-viewer-token') && location.hash.startsWith('#/map?')`));
+    await ev("document.querySelector('#operator-logout').click()");
+    await until("window.__sessionClosed && window.__op.revoked && document.body.dataset.view === 'login'");
+    check('Local sign-out clears browser access and offers a fresh launch link', await ev(`
+      document.querySelector('#login-form').hidden && document.querySelector('#login-help').textContent.includes('yak up')`));
+  } finally {
+    await cmd('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  }
+}
+async function localSharedBoardsCase() {
+  function install() {
+    window.__op.enableBoardSwitch();
+    const upstream = window.fetch;
+    const scenario = new URLSearchParams(location.search).get('case');
+    window.fetch = async (url, opts = {}) => {
+      const path = new URL(url, location.href).pathname;
+      if (path === '/viewer-config') return Response.json({ operator: true, local: true });
+      if (path === '/local/session') {
+        const receipt = { token: 'synthetic-local-bearer', board_id: 'brd_test', board_ids: ['brd_other', 'brd_test'] };
+        if (scenario === 'legacy') delete receipt.board_ids;
+        if (scenario === 'extra') receipt.board_ids = ['brd_test'];
+        if (scenario === 'missing') receipt.board_ids.push('brd_extra');
+        if (scenario === 'wrong-home') receipt.board_id = 'brd_extra';
+        if (scenario === 'invalid') receipt.board_ids = null;
+        window.__exchangedKey = JSON.parse(opts.body).key;
+        return Response.json(receipt);
+      }
+      const response = await upstream(url, opts);
+      if (path === '/v1/me' && (scenario === 'unbounded' || scenario === 'duplicate')) {
+        const me = await response.json();
+        me.credential.board_ids = scenario === 'unbounded' ? null : ['brd_test', 'brd_test'];
+        return Response.json(me);
+      }
+      return response;
+    };
+  }
+  const { result: { identifier } } = await cmd('Page.addScriptToEvaluateOnNewDocument', {source: `(${install})();`});
+  try {
+    await cmd('Page.navigate', { url: ORIGIN + '/?case=allowed#local=synthetic-link' });
+    await until("document.body?.dataset.operator === 'true' && document.querySelector('[data-control=board]')");
+    check('A multi-board local launch opens home regardless of ceiling order', await ev("location.hash==='#/b/brd_test' && window.__exchangedKey === 'synthetic-link'"));
+    await ev("const pick = document.querySelector('[data-control=board]'); pick.value='brd_other'; pick.dispatchEvent(new Event('change'))");
+    await until("document.querySelector('[data-control=board]')?.value === 'brd_other'");
+    const hash = await ev('location.hash');
+    await cmd('Page.reload');
+    await until("document.body?.dataset.operator === 'true' && document.querySelector('[data-control=board]')?.value === 'brd_other'");
+    check('Reload exchanges the cookie and preserves the selected project route', await ev('!window.__exchangedKey && location.hash === ' + JSON.stringify(hash)));
+    await ev("location.hash = '#local=another-launch'");
+    await until("window.__exchangedKey === 'another-launch' && document.querySelector('[data-control=board]')?.value === 'brd_test'");
+    check('Opening a fresh launch in the current tab returns to home', await ev("location.hash === '#/b/brd_test'"));
+    for (const scenario of ['legacy', 'extra', 'missing', 'wrong-home', 'invalid', 'unbounded', 'duplicate']) {
+      await cmd('Page.navigate', { url: ORIGIN + '/?case=' + scenario });
+      await until("document.querySelector('#login-error')?.textContent && !document.querySelector('#login-error').hidden");
+      check('Local session rejects ' + scenario + ' board ceiling', await ev("!document.body.dataset.operator && !window.__op.snapshots"));
+    }
+  } finally {
+    await cmd('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  }
+}
+const operatorCases = new Map([['knowledge', knowledgeOperatorCase], ['local-session', localBrowserSessionCase], ['local-shared-boards', localSharedBoardsCase], ['board-response-order', boardResponseOrderCase], ['board-access-recovery', boardAccessRecoveryCase], ['session-directory', sessionDirectoryCase], ['recovery-races', recoveryRacesCase], ['partial-approval-focus', partialApprovalFocusCase], ['session-feedback', sessionFeedbackCase], ['token-feedback', tokenFeedbackCase], ['stale-gate', staleGateCase], ['gate-workspace', gateWorkspaceCase], ['gate-projection', gateProjectionCase], ['refresh-selection', refreshSelectionCase], ['OP17-004', op17004PagehideCase], ['OP17-028', op17028PreviewCase], ['OP17-032', op17032AutomaticRenewalCase], ['OP17-033', op17033ConflictCase], ['OP17-030', op17030ConfirmationValuesCase], ['OP17-027', op17027NativeEnterCase], ['OP17-026', op17026ConfirmationCase], ['OP17-031', op17031ConditionalLabelsCase], ['OP17-044', op17044WireCase], ['forum-operator', forumOperatorCase], ['OP17-024', op17024ProjectionRetryCase], ['OP17-013', op17013ProjectionCase], ['OP17-010', op17010StoreActorsCase], ['OP17-021', op17021ActorRetryCase], ['OP17-009', op17009ActorPaginationCase], ['OP17-036', briefGenerationCase], ['OP17-020', gateEvidenceCase], ['OP17-035', labelOpcodeCase], ['OP17-019', cosmeticReceiptCase], ['OP17-018', delayedDraftCase], ['OP17-007', refreshDiscoveryCase], ['OP17-006', openRaceCase], ['OP17-005', boardSwitchCase], ['OP17-003', identityNavigationCase], ['OP17-029', responseBodyFailureCase], ['OP17-042', renewalClaimViewCase]]);
 const selectedCase = process.env.OPERATOR_CASE;
 try {
  await cmd('Page.navigate',{url:ORIGIN+'/#/b/brd_test?ch=ops&t=th'});await until("!!document.querySelector('#operator-option') && !document.querySelector('#operator-option').hidden");
@@ -2438,7 +2734,7 @@ try {
  await ev("{const sel=document.querySelector('select[aria-label=\"New assignee\"]');sel.value='';}");await matrix('Assign / unassign','Unassign');
  await matrix('Work on this now (while this tab is open)','Claim');check('claim proof never shown or stored',await ev("!document.body.textContent.includes('fake-secret-proof') && !JSON.stringify(sessionStorage).includes('fake-secret-proof')"));
  await matrix('Release');check('release carries proof header',await ev("window.__op.writes.at(-1).headers['Yak-Claim-Proof']==='fake-secret-proof'"));
- for(const gate of [false,true])await matrix('Create task','Create task',`document.querySelector('input[aria-label^="Task title"]').value='new task';document.querySelector('input[type=checkbox][aria-label^="Needs my approval"]').checked=${gate}`);
+ for(const gate of [false,true])await matrix('Create task','Create task',`document.querySelector('input[aria-label^="Task title"]').value='new task';document.querySelector('textarea[aria-label^=Message]').value='Task details';document.querySelector('input[type=checkbox][aria-label^="Needs my approval"]').checked=${gate}`);
  check('A11 no dependencies',await ev("!('depends_on' in window.__op.writes.at(-1).body) && window.__op.writes.at(-1).body.direct_action_required===true"));
  // Reopen the synthetic gate to exercise conflict and ambiguous transport paths.
  await ev("window.__op.task.state='blocked';window.__op.task.block={reason:'waiting for review'};window.__op.task.current_claim=null;window.__op.task.assignee_actor_id=null;window.__op.conflict=true;window.__op.root.labels.gate=window.__op.thread.labels.gate='pending'");await click('Refresh permissions and state');await sleep(150);await click('Approve and unblock');await confirm('Approve and unblock');

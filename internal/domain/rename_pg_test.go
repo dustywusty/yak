@@ -3,6 +3,7 @@ package domain_test
 import (
 	"bytes"
 	"context"
+	"os"
 	"strings"
 	"testing"
 
@@ -12,6 +13,9 @@ import (
 )
 
 func TestRenamePreservesEventHistory(t *testing.T) {
+	if os.Getenv("YAK_TEST_DATABASE_URL") == "" {
+		t.Skip("requires PostgreSQL migration history")
+	}
 	x := setupP2(t)
 	ctx := context.Background()
 	tk := x.task("work", "before rename")
@@ -35,7 +39,7 @@ func TestRenamePreservesEventHistory(t *testing.T) {
 	}
 	cursor := page.NextCursor
 	beforeHead := x.head()
-	if _, err := postgres.Migrate(ctx, x.svc.DB.Config().ConnString()); err != nil {
+	if _, err := postgres.Migrate(ctx, os.Getenv("YAK_TEST_DATABASE_URL")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := x.claim(x.admin, tk.ID, 60); err != nil {

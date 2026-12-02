@@ -8,9 +8,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/dustywusty/yak/internal/domain"
+	"github.com/dustywusty/yak/internal/storage"
 )
 
 func Run(ctx context.Context, s *domain.Service, log *slog.Logger, every time.Duration) {
@@ -52,42 +51,20 @@ func Sweep(ctx context.Context, s *domain.Service) error {
 	if _, err := s.SweepPresenceExpiry(ctx, 100); err != nil {
 		return err
 	}
-	if _, err := s.DB.Exec(ctx, `DELETE FROM idempotency_receipts WHERE expires_at < now()`); err != nil {
+	if err := s.Storage.Update(ctx, func(tx storage.Writer) error { return tx.PruneExpired(ctx) }); err != nil {
 		return err
 	}
-	if _, err := s.DB.Exec(ctx, `DELETE FROM snapshot_sessions WHERE expires_at < now() - interval '1 hour'`); err != nil {
+	var boards []string
+	if err := s.Storage.View(ctx, func(tx storage.Reader) error {
+		var err error
+		boards, err = tx.BoardIDs(ctx)
 		return err
-	}
-	rows, err := s.DB.Query(ctx, `SELECT board_id FROM board_heads`)
-	if err != nil {
-		return err
-	}
-	boards, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	}); err != nil {
 		return err
 	}
 	cutoff := s.Now().Add(-s.Cfg.EventRetention)
-	for _, b := range boards {
-		// Same lock order as mutations: board control row first.
-		err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
-			var retained int64
-			if err := tx.QueryRow(ctx, `SELECT retained_from_position FROM board_heads WHERE board_id=$1 FOR UPDATE`, b).Scan(&retained); err != nil {
-				return err
-			}
-			var maxOld *int64
-			if err := tx.QueryRow(ctx, `SELECT max(position) FROM events WHERE board_id=$1 AND recorded_at < $2`, b, cutoff).Scan(&maxOld); err != nil {
-				return err
-			}
-			if maxOld == nil || *maxOld < retained {
-				return nil
-			}
-			if _, err := tx.Exec(ctx, `DELETE FROM events WHERE board_id=$1 AND position <= $2`, b, *maxOld); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, `UPDATE board_heads SET retained_from_position=$2 WHERE board_id=$1`, b, *maxOld+1)
-			return err
-		})
-		if err != nil {
+	for _, id := range boards {
+		if err := s.Storage.Update(ctx, func(tx storage.Writer) error { return tx.PruneEvents(ctx, id, cutoff) }); err != nil {
 			return err
 		}
 	}

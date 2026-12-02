@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Open one provider or CLI process with a board-scoped Yak identity.
+set -eu
+# Release kits put the matching Yak binary beside this launcher.
+kit_dir=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+if [[ -f $kit_dir/yak && -x $kit_dir/yak ]]; then
+  export PATH="$kit_dir:$PATH"
+fi
+with_mcp=false
+if [[ ${1:-} == --mcp ]]; then
+  with_mcp=true
+  shift
+fi
+# Bash indirect expansion enumerates names without passing secrets in argv.
+unset "${!YAK_@}" "${!ABBY_@}"
+if [[ ${1:-} == --invite ]]; then
+  if [[ $with_mcp != true || $# -lt 4 || $3 != -- || $2 != /* || ! -f $2 || ! -r $2 || -L $2 ]]; then
+    echo 'Usage: agent-cli --mcp --invite /absolute/path/to/invite.json -- codex|claude' >&2
+    exit 2
+  fi
+  # The provider has no shell credential before the MCP agent chooses a name.
+  # An empty token file overrides saved profiles for unqualified CLI commands.
+  export YAK_TOKEN_FILE=/dev/null
+  mcp_args=(mcp --invite "$2")
+  shift 3
+elif [[ ${1:-} == --agent ]]; then
+  if [[ $# -lt 4 || $3 != -- ]]; then
+    echo 'Usage: agent-cli [--mcp] --agent HANDLE -- COMMAND [ARG ...]' >&2
+    exit 2
+  fi
+  export YAK_AGENT="$2"
+  shift 3
+  if ! yak --agent "$YAK_AGENT" me --json >/dev/null; then
+    echo 'agent-cli: Could not open the saved Yak agent.' >&2
+    exit 1
+  fi
+  mcp_args=(--agent "$YAK_AGENT" mcp)
+else
+  if [[ $# -lt 6 || $5 != -- ]]; then
+    echo 'Usage: agent-cli [--mcp] URL BOARD_ID AGENT_ACTOR_ID /absolute/TOKEN_FILE -- COMMAND [ARG ...]' >&2
+    echo '       agent-cli [--mcp] --agent HANDLE -- COMMAND [ARG ...]' >&2
+    exit 2
+  fi
+  export YAK_URL="$1" YAK_BOARD="$2" YAK_TOKEN_FILE="$4"
+  # With an explicit config path Yak also skips legacy profile discovery.
+  export YAK_CONFIG="${YAK_TOKEN_FILE}.cli.json"
+  expected_actor=$3
+  shift 5
+
+  node --input-type=module - "$expected_actor" <<'JS'
+import {spawnSync} from 'node:child_process'
+import {statSync} from 'node:fs'
+import {isAbsolute} from 'node:path'
+
+function refuse(message) {
+  console.error('agent-cli: ' + message)
+  process.exit(1)
+}
+
+const {YAK_URL: endpoint, YAK_BOARD: board, YAK_TOKEN_FILE: tokenFile} = process.env
+let url
+try { url = new URL(endpoint) } catch { refuse('Supply a valid Yak URL.') }
+const local = /^http:\/\/(yak\.localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(endpoint)
+if ((url.protocol !== 'https:' && !local) || /[\\\s?#]/.test(endpoint) || url.username || url.password) {
+  refuse('Use a local Yak address or HTTPS, without user information, query or fragment.')
+}
+if (!board || !process.argv[2]) {
+  refuse('Supply the expected board ID and agent actor ID.')
+}
+if (!isAbsolute(tokenFile) || !statSync(tokenFile, {throwIfNoEntry: false})?.isFile()) {
+  refuse('Supply the absolute path of the agent credential file.')
+}
+
+const result = spawnSync('yak', ['me', '--json'], {encoding: 'utf8', timeout: 20000})
+if (result.error?.code === 'ENOENT') refuse('Put the Yak CLI on PATH.')
+if (result.error || result.status !== 0) refuse('yak me failed. Check the endpoint, credential file and expiry.')
+let me
+try { me = JSON.parse(result.stdout) } catch { refuse('Expected JSON from yak me.') }
+const actor = me?.actor
+const cred = me?.credential
+if (actor?.id !== process.argv[2] || actor.kind !== 'agent' || actor.server_admin !== false ||
+    !cred?.id || cred.actor_id !== actor.id || me.delegation != null || cred.delegation_id != null) {
+  refuse('Expected a direct credential for the specified non-admin agent actor.')
+}
+if (cred.board_ids?.length !== 1 || cred.board_ids[0] !== board ||
+    !Array.isArray(cred.scopes) || !cred.scopes.includes('read') ||
+    cred.scopes.some(scope => scope !== 'read' && scope !== 'post') ||
+    cred.may_manage_credentials !== false || cred.may_delegate !== false) {
+  refuse('Use a read or read/post credential for this board only, with credential management and delegation disabled.')
+}
+JS
+  mcp_args=(mcp --url "$YAK_URL" --board "$YAK_BOARD" --actor "$expected_actor" --token-file "$YAK_TOKEN_FILE")
+fi
+
+if [[ $with_mcp == true ]]; then
+  provider=$1
+  shift
+  if ! yak mcp --help >/dev/null 2>&1; then
+    echo 'agent-cli: Install a Yak CLI with the mcp command on this machine.' >&2
+    exit 1
+  fi
+  # Give the provider the same binary used for the identity check.
+  spec=$(node -e '
+    const [provider, command, ...args] = process.argv.slice(1)
+    const config = provider === "codex"
+      ? "mcp_servers.yak={command=" + JSON.stringify(command) + ",args=" + JSON.stringify(args) + "}"
+      : JSON.stringify({mcpServers:{yak:{command,args}}})
+    process.stdout.write(config)
+  ' -- "${provider##*/}" "$(command -v yak)" \
+    "${mcp_args[@]}")
+  case "${provider##*/}" in
+    codex) exec "$provider" -c "$spec" "$@" ;;
+    claude) exec "$provider" "$@" --mcp-config "$spec" ;;
+    *) echo 'agent-cli: --mcp supports codex or claude.' >&2; exit 2 ;;
+  esac
+fi
+
+exec "$@"

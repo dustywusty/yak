@@ -28,6 +28,7 @@
     "source_kind": {
       "enum": [
         "mention",
+        "reply",
         "ask",
         "schedule",
         "command"

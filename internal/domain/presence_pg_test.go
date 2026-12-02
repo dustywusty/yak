@@ -3,18 +3,17 @@ package domain_test
 import (
 	"context"
 	"fmt"
-	"os"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/dustywusty/yak/internal/domain"
-	"github.com/dustywusty/yak/internal/postgres"
+	"github.com/dustywusty/yak/internal/sqlstore"
 )
 
-func presenceFixture(t *testing.T) (*domain.Service, *domain.Principal, string) {
+func presenceFixture(t *testing.T, pool sqlstore.Pool) (*domain.Service, *domain.Principal, string) {
 	t.Helper()
-	s, p, b := setup(t)
+	s, p, b := setupOn(t, pool)
 	_, err := s.CreateThread(context.Background(), p, b, &domain.Idem{Key: "presence-channel", Namespace: b, Method: "POST", Path: "/threads"}, domain.CreateThreadRequest{Channel: "presence", Title: "presence", Text: "clock fixture"})
 	if err != nil {
 		t.Fatal(err)
@@ -39,7 +38,7 @@ func presenceEventCount(t *testing.T, s *domain.Service, b string) int {
 }
 
 func TestPresenceReadExpiresWithoutWorkerOnceAcrossConcurrentReaders(t *testing.T) {
-	s, p, b := presenceFixture(t)
+	s, p, b := presenceFixture(t, testDatabase(t)())
 	ctx := context.Background()
 	clock := time.Now().UTC().Truncate(time.Microsecond)
 	s.Now = func() time.Time { return clock }
@@ -93,7 +92,7 @@ func TestPresenceReadExpiresWithoutWorkerOnceAcrossConcurrentReaders(t *testing.
 }
 
 func TestPresenceNewHeartbeatFencesExpiredStateAndReplayDoesNotRenew(t *testing.T) {
-	s, p, b := presenceFixture(t)
+	s, p, b := presenceFixture(t, testDatabase(t)())
 	ctx := context.Background()
 	clock := time.Now().UTC().Truncate(time.Microsecond)
 	s.Now = func() time.Time { return clock }
@@ -140,18 +139,14 @@ func TestPresenceNewHeartbeatFencesExpiredStateAndReplayDoesNotRenew(t *testing.
 }
 
 func TestPresenceReconnectPreservesHeartbeatAndEffectiveExpiry(t *testing.T) {
-	s, p, b := presenceFixture(t)
+	open := testDatabase(t)
+	s, p, b := presenceFixture(t, open())
 	ctx := context.Background()
 	clock := time.Now().UTC().Truncate(time.Microsecond)
 	s.Now = func() time.Time { return clock }
 	n := 15
 	first := heartbeat(t, s, p, b, "restart", "online", &n)
-	pool, err := postgres.Connect(ctx, os.Getenv("YAK_TEST_DATABASE_URL"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	restarted := domain.New(pool, s.Cfg)
+	restarted := domain.New(open(), s.Cfg)
 	restarted.Now = func() time.Time { return clock }
 	same, err := restarted.GetPresence(ctx, p, b, p.ActorID)
 	if err != nil {

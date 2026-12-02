@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ type Config struct {
 }
 
 var gf struct {
+	agent     string
 	profile   string
 	url       string
 	board     string
@@ -38,12 +40,56 @@ var gf struct {
 
 func addGlobalFlags(root *cobra.Command) {
 	pf := root.PersistentFlags()
+	pf.StringVar(&gf.agent, "agent", "", "use a saved agent identity from yak join (env YAK_AGENT for client commands)")
+	root.PersistentPreRunE = selectAgent
 	pf.StringVar(&gf.profile, "profile", "", "config profile (env YAK_PROFILE)")
 	pf.StringVar(&gf.url, "url", "", "server base URL (env YAK_URL)")
 	pf.StringVar(&gf.board, "board", "", "board ID (env YAK_BOARD)")
 	pf.StringVar(&gf.tokenFile, "token-file", "", "read the bearer token from this file (env YAK_TOKEN_FILE; YAK_TOKEN holds a token)")
 	pf.BoolVar(&gf.json, "json", false, "print JSON (NDJSON for streams)")
 	pf.StringVar(&gf.runID, "run-id", "", "attach Yak-Run-Id to requests (env YAK_RUN_ID); attribution only")
+}
+
+// The launcher exports YAK_AGENT for child CLI commands. MCP requires an
+// explicit launch binding; join gets its binding exclusively from the invite.
+func selectAgent(cmd *cobra.Command, _ []string) error {
+	root := cmd.Root()
+	top := cmd
+	for top.Parent() != nil && top.Parent() != root {
+		top = top.Parent()
+	}
+	launcherAgent := os.Getenv("YAK_AGENT")
+	if cmd.Flags().Changed("agent") {
+		if launcherAgent != "" && gf.agent != launcherAgent {
+			return usage("--agent conflicts with YAK_AGENT")
+		}
+	} else {
+		if top.Name() == "join" || top.Name() == "mcp" {
+			return nil
+		}
+		gf.agent = launcherAgent
+		if gf.agent == "" {
+			return nil
+		}
+	}
+	if !agentHandlePattern.MatchString(gf.agent) {
+		return usage("--agent or YAK_AGENT requires a saved agent handle")
+	}
+	if cmd.Flags().Changed("url") || cmd.Flags().Changed("profile") || cmd.Flags().Changed("token-file") {
+		return usage("the saved agent already selects the endpoint and credential")
+	}
+	if cmd.Flags().Changed("board") && !mcpPathID(gf.board) {
+		return usage("--board requires a board ID")
+	}
+	switch top.Name() {
+	case "up", "serve", "admin", "migrate", "login", "join", "invite":
+		return usage("%s does not use a saved agent", top.Name())
+	case "board":
+		if cmd.Name() == "use" {
+			return usage("select a local project for this command with --board ID")
+		}
+	}
+	return nil
 }
 
 func configPath() string {
@@ -114,12 +160,50 @@ func resolved() (Profile, error) {
 	if err != nil {
 		return Profile{}, err
 	}
-	p := c.Profiles[profileName(c)]
-	if v := yakEnv("YAK_URL"); v != "" {
-		p.URL = v
+	return resolveConfig(c)
+}
+
+func resolveConfig(c *Config) (Profile, error) {
+	name := profileName(c)
+	p := c.Profiles[name]
+	endpoint := gf.url
+	if endpoint == "" {
+		endpoint = yakEnv("YAK_URL")
 	}
-	if gf.url != "" {
-		p.URL = gf.url
+	explicit := gf.profile != "" || yakEnv("YAK_PROFILE") != "" || c.Current != ""
+	useLocal := p.URL == "" && p.Token == "" && (name == "local" || (!explicit && endpoint == "" &&
+		gf.tokenFile == "" && yakEnv("YAK_TOKEN") == "" && yakEnv("YAK_TOKEN_FILE") == ""))
+	if useLocal {
+		dir, err := localDir()
+		if err != nil {
+			return Profile{}, err
+		}
+		local, err := readLocal(dir)
+		switch {
+		case errors.Is(err, os.ErrNotExist) && name != "local":
+			// No local board has been started. Keep the normal client defaults.
+		case err != nil:
+			return Profile{}, fmt.Errorf("open the local profile with yak up: %w", err)
+		default:
+			if endpoint != "" {
+				var matches bool
+				local, matches = local.forOrigin(endpoint)
+				if !matches {
+					return Profile{}, usage("the local profile belongs to %s; use a separate profile for another server", local.URL)
+				}
+			}
+			if err = local.verify(context.Background()); err != nil {
+				return Profile{}, fmt.Errorf("start your local board with yak up: %w", err)
+			}
+			chosenBoard := p.Board
+			p = local.Profile
+			if chosenBoard != "" {
+				p.Board = chosenBoard
+			}
+		}
+	}
+	if endpoint != "" {
+		p.URL = endpoint
 	}
 	if v := yakEnv("YAK_TOKEN"); v != "" {
 		p.Token = v
@@ -152,12 +236,24 @@ func resolved() (Profile, error) {
 	return p, nil
 }
 
-func client() (*yak.Client, Profile, error) {
+func client(ctx context.Context) (*yak.Client, Profile, error) {
+	if gf.agent != "" {
+		binding, _, err := verifiedAgentBinding(ctx, gf.board)
+		if err != nil {
+			return nil, Profile{}, err
+		}
+		binding.client.RunID = gf.runID
+		return binding.client, Profile{URL: binding.client.BaseURL, Board: binding.board, Token: binding.client.Token}, nil
+	}
 	p, err := resolved()
 	if err != nil {
 		return nil, p, err
 	}
 	c := yak.New(p.URL, p.Token)
+	if isBoardAlias(p.URL) {
+		c.HTTP.Transport = localTransport
+		c.HTTP.CheckRedirect = rejectCredentialRedirect
+	}
 	c.UserAgent = "yak-cli/" + version
 	c.RunID = gf.runID
 	if c.RunID == "" {

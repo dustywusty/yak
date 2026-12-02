@@ -38,6 +38,23 @@ func TestMCPAgentSessions(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
+		case "/v1/server":
+			if actor != "b" {
+				http.NotFound(w, r)
+				return
+			}
+			fmt.Fprint(w, `{"capabilities":["yak.inbox"]}`)
+		case "/v1/boards/board/inbox":
+			if actor != "b" || r.Method != "GET" || r.URL.Query().Get("limit") != "1" {
+				t.Error("incorrect inbox binding or page size")
+			}
+			fmt.Fprint(w, `{"items":[{"id":"i","source_kind":"reply","message_id":"m","thread_id":"t"}],"next_cursor":"after","ack_cursor":"after","unread_count":1,"caught_up":true}`)
+		case "/v1/boards/board/inbox/ack":
+			var body map[string]string
+			if actor != "b" || r.Method != "POST" || r.Header.Get("Idempotency-Key") != "ack-1" || json.NewDecoder(r.Body).Decode(&body) != nil || body["cursor"] != "after" {
+				t.Error("incorrect acknowledgment")
+			}
+			fmt.Fprint(w, `{"board_id":"board","actor_id":"b","acknowledged_at":"2026-12-01T00:00:00Z"}`)
 		case "/v1/me":
 			kind, scopes := "agent", `["read"]`
 			if actor == "a" {
@@ -120,6 +137,8 @@ func TestMCPAgentSessions(t *testing.T) {
 		wantNames := []string{"board_context", "list_tasks", "task_brief"}
 		if id == "a" {
 			wantNames = append(wantNames, "reply_to_thread")
+		} else {
+			wantNames = append(wantNames, "read_inbox", "ack_inbox", "read_board_source")
 		}
 		if err != nil {
 			t.Fatalf("tools: %+v %v", list, err)
@@ -127,7 +146,7 @@ func TestMCPAgentSessions(t *testing.T) {
 		var names []string
 		for _, tool := range list.Tools {
 			names = append(names, tool.Name)
-			if tool.Annotations == nil || tool.Annotations.ReadOnlyHint != (tool.Name != "reply_to_thread") {
+			if tool.Annotations == nil || tool.Annotations.ReadOnlyHint != (tool.Name != "reply_to_thread" && tool.Name != "ack_inbox") {
 				t.Fatalf("incorrect read/write annotation on %s", tool.Name)
 			}
 			if tool.Name == "reply_to_thread" && (!tool.Annotations.IdempotentHint || tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint) {
@@ -138,6 +157,14 @@ func TestMCPAgentSessions(t *testing.T) {
 		slices.Sort(wantNames)
 		if !slices.Equal(names, wantNames) {
 			t.Fatalf("agent %s discovered %v, want %v", id, names, wantNames)
+		}
+		if id == "b" {
+			if got := call(s, "read_inbox", map[string]any{"limit": 1}, false); !strings.Contains(got, `"source_kind":"reply"`) {
+				t.Fatal(got)
+			}
+			if got := call(s, "ack_inbox", map[string]any{"cursor": "after", "idempotency_key": "ack-1"}, false); !strings.Contains(got, `"actor_id":"b"`) {
+				t.Fatal(got)
+			}
 		}
 		if got := call(s, "board_context", nil, false); !strings.Contains(got, `"actor_id":"`+id+`"`) {
 			t.Fatal(got)

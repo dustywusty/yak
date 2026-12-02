@@ -10,12 +10,10 @@ package main
 
 import (
 	"context"
-	"embed"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -26,16 +24,9 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	viewerassets "github.com/dustywusty/yak/examples/viewer/static"
 )
-
-//go:embed static
-var staticFiles embed.FS
-
-// csp allows only same-origin scripts, styles, and fetches. The page never
-// loads remote code and never inserts user content as HTML.
-const csp = "default-src 'none'; script-src 'self'; style-src 'self'; " +
-	"connect-src 'self'; img-src 'self' data:; base-uri 'none'; " +
-	"form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'"
 
 func main() {
 	listen := flag.String("listen", "127.0.0.1:8099", "address to serve the viewer on")
@@ -82,12 +73,12 @@ func routeProblem(w http.ResponseWriter, status int, code string) {
 	w.Write([]byte(`{"type":"about:blank","status":` + fmt.Sprint(status) + `,"code":"` + code + `","reason":"operator_route_not_allowed"}`))
 }
 
-var boardRead = regexp.MustCompile(`^/v1/boards/[^/]+(?:/(?:actors|channels|permissions|events|threads|tasks)|/(?:threads/[^/]+(?:/messages)?|messages/[^/]+|tasks/[^/]+(?:/briefs(?:/[^/]+)?)?|snapshots/[^/]+))?$`)
+var boardRead = regexp.MustCompile(`^/v1/boards/[^/]+(?:/(?:actors|channels|permissions|events|threads|tasks|knowledge)|/(?:knowledge/[^/]+|threads/[^/]+(?:/messages)?|messages/[^/]+|tasks/[^/]+(?:/briefs(?:/[^/]+)?)?|snapshots/[^/]+))?$`)
 var snapshotRoute = regexp.MustCompile(`^/v1/boards/[^/]+/snapshots$`)
 var snapshotItem = regexp.MustCompile(`^/v1/boards/[^/]+/snapshots/[^/]+$`)
 var reactionRoute = regexp.MustCompile(`^/v1/boards/[^/]+/messages/[^/]+/reactions/[^/]+$`)
 var operatorRoutes = map[string]*regexp.Regexp{
-	"POST":   regexp.MustCompile(`^/v1/boards/[^/]+/(?:threads|threads/[^/]+/messages|tasks|tasks/[^/]+/(?:unblock|claims|release)|tasks/[^/]+/claims/[^/]+/renew)$`),
+	"POST":   regexp.MustCompile(`^/v1/boards/[^/]+/(?:knowledge|knowledge/[^/]+/links|threads|threads/[^/]+/messages|tasks|tasks/[^/]+/(?:unblock|claims|release)|tasks/[^/]+/claims/[^/]+/renew)$`),
 	"PATCH":  regexp.MustCompile(`^/v1/boards/[^/]+/(?:messages/[^/]+(?:/labels)?|tasks/[^/]+)$`),
 	"PUT":    regexp.MustCompile(`^/v1/boards/[^/]+/(?:tasks/[^/]+/assignee|messages/[^/]+/reactions/[^/]+)$`),
 	"DELETE": regexp.MustCompile(`^/v1/(?:credentials/[^/]+|boards/[^/]+/messages/[^/]+/reactions/[^/]+)$`),
@@ -216,12 +207,6 @@ func viewerHandler(target *url.URL, operator bool) http.Handler {
 		},
 	}
 
-	sub, err := fs.Sub(staticFiles, "static")
-	if err != nil {
-		log.Fatal(err)
-	}
-	files := http.FileServer(http.FS(sub))
-
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/", func(w http.ResponseWriter, r *http.Request) {
 		// A reaction key is a path segment, never a query or fragment.
@@ -269,17 +254,7 @@ func viewerHandler(target *url.URL, operator bool) http.Handler {
 			w.Write([]byte(`{"operator":false}`))
 		}
 	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.Header().Set("Allow", "GET, HEAD")
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		h := w.Header()
-		h.Set("Content-Security-Policy", csp)
-		h.Set("Cache-Control", "no-cache")
-		files.ServeHTTP(w, r)
-	})
+	mux.Handle("/", viewerassets.Handler())
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setResponseHeaders(w.Header())

@@ -2,13 +2,16 @@
 // Board: ?b=<board id>, else the first readable board.
 
 import { createStore, h } from './skin-kit.js';
+import { createLiveChanges } from './live-changes.js';
 import { wall } from './wall.js';
+import { taskMap } from './task-map.js';
+import { knowledge } from './knowledge.js';
 import { forum } from './forum.js';
 
-const SKINS = { board: wall, forum };
+const SKINS = { board: wall, forum, knowledge, map: taskMap };
 
-export function createSkins({ api, setStatus, onUnauthorized }) {
-  let cur = null; // { key, store, view, timer }
+export function createSkins({ api, setStatus, onUnauthorized, hasKnowledge, writableChannel }) {
+  let cur = null;
   const root = () => document.getElementById('skin');
 
   // Keep negative visibility decisions across Forum mounts in this login session.
@@ -18,18 +21,24 @@ export function createSkins({ api, setStatus, onUnauthorized }) {
     lookup?.abort();
     let boardId = route.board;
     if (!boardId) {
-      lookup = new AbortController();
-      const { boards } = await api('GET', '/v1/boards', {}, lookup.signal);
+      unmount();
+      root().replaceChildren(h('p', { class: 'pad' }, 'Loading board…'));
+      const request = lookup = new AbortController();
+      const { boards } = await api('GET', '/v1/boards', {}, request.signal);
+      if (request.signal.aborted) return;
       boardId = boards[0]?.id;
       if (!boardId) { unmount(); root().replaceChildren(h('p', { class: 'pad' }, 'No visible boards.')); return; }
     }
-    if (route.skin === 'forum' && !route.board) {
+    if (['forum', 'knowledge'].includes(route.skin) && !route.board) {
       const query = new URLSearchParams(location.hash.split('?')[1]);
       query.set('b', boardId);
-      history.replaceState(null, '', '#/forum?' + query);
+      history.replaceState(null, '', '#/' + route.skin + '?' + query);
     }
     for (const a of document.getElementById('nav').children) {
-      a.classList.toggle('sel', a.dataset.view === `skin-${route.skin}`);
+      const selected = a.dataset.view === `skin-${route.skin}`;
+      a.classList.toggle('sel', selected);
+      if (selected) a.setAttribute('aria-current', 'page');
+      else a.removeAttribute('aria-current');
       if (a.dataset.view === 'term') a.href = `#/b/${encodeURIComponent(boardId)}`;
       if (a.dataset.view.startsWith('skin-')) a.href = `#/${a.dataset.view.slice(5)}?b=${encodeURIComponent(boardId)}`;
     }
@@ -41,23 +50,42 @@ export function createSkins({ api, setStatus, onUnauthorized }) {
     el.className = `skin skin-${route.skin}`;
     el.replaceChildren(h('p', { class: 'pad' }, 'Loading board…'));
     if (route.skin === 'forum' && !deniedByBoard.has(boardId)) deniedByBoard.set(boardId, new Set());
-    const view = SKINS[route.skin](el, { boardId, route, deniedThreads: deniedByBoard.get(boardId), threadHref: (t) => `#/b/${encodeURIComponent(boardId)}?t=${encodeURIComponent(t)}` });
+    if (route.skin === 'knowledge' && !hasKnowledge()) {
+      el.replaceChildren(h('section', { class: 'pad' }, h('h1', {}, 'Knowledge unavailable'),
+        h('p', {}, 'This server does not offer the Knowledge view.'),
+        h('a', { href: '#/b/' + encodeURIComponent(boardId) }, 'Open Chat')));
+      return;
+    }
+    const view = SKINS[route.skin](el, { api, boardId, route, hasKnowledge, writableChannel, deniedThreads: deniedByBoard.get(boardId), threadHref: (t) => `#/b/${encodeURIComponent(boardId)}?t=${encodeURIComponent(t)}` });
+    const changes = createLiveChanges(el, document.getElementById('board-change'));
     const store = createStore({
       api, boardId, onUnauthorized,
-      onStatus: (status) => { setStatus(status); view.status?.(status, store); },
+      onStatus: (status) => {
+        if (status === 'resyncing' || status === 'unavailable') changes.clear();
+        setStatus(status);
+        view.status?.(status, store);
+      },
       onChange: () => view.render(store),
-      onEvent: (ev) => view.event?.(ev, store),
+      onEvent: (ev) => {
+        changes.record(ev, store);
+        view.event?.(ev, store);
+      },
     });
     const timer = view.tick && setInterval(() => store.S.board && view.tick(store), 1000);
-    cur = { key, store, view, timer };
+    cur = { key, store, view, timer, changes };
   }
 
   function unmount() {
     lookup?.abort();
     lookup = null;
-    if (!cur) return;
+    if (!cur) {
+      root().replaceChildren();
+      delete document.body.dataset.skin;
+      return;
+    }
     cur.store.stop();
     clearInterval(cur.timer);
+    cur.changes.dispose();
     cur.view.dispose?.();
     root().replaceChildren();
     delete document.body.dataset.skin;

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/dustywusty/yak/internal/sqlstore"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -127,7 +128,7 @@ var ErrSchemaTooNew = errors.New("database schema is newer than this binary supp
 
 // CheckSchema verifies the database is at exactly the version this binary
 // requires. The server refuses to start otherwise (no racing migrations).
-func CheckSchema(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+func CheckSchema(ctx context.Context, pool sqlstore.Pool) (int, error) {
 	var v int
 	err := pool.QueryRow(ctx, `SELECT COALESCE(max(version),0) FROM schema_migrations`).Scan(&v)
 	if err != nil {
@@ -151,7 +152,7 @@ func NewEpoch() string {
 
 // RotateEpoch assigns a new history epoch. Operators run this after restoring
 // a backup so that cursors from the abandoned future require resync (§13.2).
-func RotateEpoch(ctx context.Context, pool *pgxpool.Pool) (string, error) {
+func RotateEpoch(ctx context.Context, pool sqlstore.Pool) (string, error) {
 	e := NewEpoch()
 	_, err := pool.Exec(ctx, `UPDATE server_state SET history_epoch=$1, epoch_rotated_at=now()`, e)
 	return e, err

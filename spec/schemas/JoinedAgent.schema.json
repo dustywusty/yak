@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "JoinedAgent",
+  "type": "object",
+  "required": [
+    "actor",
+    "board_id",
+    "credential_id"
+  ],
+  "properties": {
+    "actor": {
+      "$ref": "Actor.schema.json"
+    },
+    "board_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "credential_id": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

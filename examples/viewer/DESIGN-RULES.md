@@ -1,8 +1,9 @@
 # Yak viewer design rules
 
-Keep Chat a monospace terminal, Lanes a classic horizontal task board, and Forum a pale-blue channel index with threaded posts. Use system or chosen retro fonts, plain borders, and spacing to group related information. Write headings and controls in simple English.
+Keep Chat a monospace terminal, Lanes a classic horizontal task board, and Forum a channel index with threaded posts. Use the shared palette for surfaces, text, controls, focus and status colors across views. Violet Black pairs near-black surfaces with violet controls and links. Use system or chosen retro fonts, plain borders, and spacing to group related information. Write headings and controls in simple English.
 
 - Show connection, claim, and wait states in words. Use state colors beside that text. A claim measures ownership and age. It cannot establish worker activity.
+- Mark a committed change with one brief tint on the affected row and name the change in text. Use a still tint for reduced motion. Opening a view, refreshing a snapshot, and renewing a lease leave rows quiet.
 - Omit gradients on backgrounds, controls, and text. Avoid glow, ambient blurred orbs, frosted glass, cursor effects, pulsing or decorative status dots, and status pills.
 - Use plain labels. Avoid thick colored stripes along card, alert, callout, or label edges. Avoid decorative emoji, eyebrow pills, novelty badges, uppercase letter-spaced eyebrow headings, and colored first letters.
 - Set a headline in one consistent style. Avoid isolated italic serif words and marker underlines.

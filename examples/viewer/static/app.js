@@ -10,9 +10,13 @@
 
 import { parseWireJSON, stringifyWireJSON } from './wire-json.js';
 
-import { createFeed } from './feed.js';
+import { installAppearance } from './viewer-appearance.js';
+import { createFeed, listBoards } from './feed.js';
+import { createLiveChanges } from './live-changes.js';
+import { knowledgeRoute } from './knowledge-route.js';
 import { createSkins } from './skins.js';
 import { createTerm } from './term.js';
+import { createChatComposer } from './chat-composer.js';
 import { OperatorSession, allowedRequest, credentialRefusal } from './operator.js';
 import { createOperatorUI } from './operator-ui.js';
 import { h } from './skin-kit.js';
@@ -20,8 +24,8 @@ import { h } from './skin-kit.js';
 const TOKEN_KEY = 'yak-viewer-token';
 const UNAUTHORIZED = 'The server rejected the token (401). Paste a valid token.';
 const $ = (id) => document.getElementById(id);
-const S = { token: null, me: null, abort: new AbortController(), operatorEnabled: false, serverDate: NaN, serverMono: 0 };
-let session, operatorUI, logoutOutcome;
+const S = { token: null, me: null, abort: new AbortController(), operatorEnabled: false, local: false, serverDate: NaN, serverMono: 0 };
+let session, operatorUI, chatComposer, logoutOutcome;
 
 // ---------- HTTP ----------
 
@@ -85,13 +89,15 @@ function needToken(message, kind = 'error') {
   if (session?.ending) return;
   if (session?.active) { session.end({ unauthorized: true }); return; }
   operatorUI?.clear();
+  chatComposer?.clear();
   document.body.removeAttribute('data-operator');
+  closeDirectory();
   feed.stop();
   skins.endSession();
   term.endSession();
   S.abort.abort();
   S.abort = new AbortController();
-  S.token = null; S.me = null;
+  S.token = null; S.me = null; S.server = null;
   $('board-list').replaceChildren();
   try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* storage blocked */ }
   showLogin(message, kind);
@@ -118,8 +124,8 @@ function showLogin(message, kind) {
   renderTop();
   setStatus(null);
   $('banner').hidden = true;
-  setLoginFeedback(message, kind);
-  $('token').focus();
+  setLoginFeedback(S.local && message === UNAUTHORIZED ? 'Your local session has ended.' : message, kind);
+  if (!S.local) $('token').focus();
 }
 
 // ---------- routing ----------
@@ -136,8 +142,9 @@ function parseRoute() {
     history.replaceState(null, '', '#/forum' + (query ? '?' + query : ''));
     return parseRoute();
   }
-  const skin = /^\/(board|wall|forum)$/.exec(path);
-  if (skin) return { view: 'skin', skin: skin[1] === 'wall' ? 'board' : skin[1], board: q.get('b') || '', ch: q.get('ch') || '', agent: q.get('agent') || '', label: q.get('label') || '', t: q.get('t') || '' };
+  if (path === '/knowledge') return { view: 'skin', skin: 'knowledge', ...knowledgeRoute(q) };
+  const skin = /^\/(board|wall|forum|map)$/.exec(path);
+  if (skin) return { view: 'skin', skin: skin[1] === 'wall' ? 'board' : skin[1], board: q.get('b') || '', ch: q.get('ch') || '', agent: q.get('agent') || '', label: q.get('label') || '', t: q.get('t') || '', m: q.get('m') || '', task: q.get('task') || '' };
   const m = /^\/b\/([^/]+)$/.exec(path);
   if (!m) return { view: 'term', board: '', v: 'activity', key: 'activity' };
   // sub= and label= keep the meaning they had in the first board view:
@@ -157,20 +164,40 @@ function href(r) {
   return `#/b/${encodeURIComponent(r.board)}${qs ? `?${qs}` : ''}`;
 }
 
-async function readBoards(signal) {
-  const boards = [];
-  let token = null;
-  do {
-    const page = await api('GET', '/v1/boards', { page_token: token }, signal);
-    for (const board of page.boards) boards.push(board);
-    token = page.next_page_token;
-  } while (token);
-  return boards;
+let directory;
+function closeDirectory() {
+  directory?.changes.dispose();
+  directory = null;
+}
+
+function drawDirectory(boards) {
+  if (!directory) return;
+  // A periodic relist usually returns the same boards. Leave those links in
+  // place so a keyboard user can continue through the directory.
+  const before = directory.boards;
+  directory.boards = new Map(boards.map(b => [b.id, b]));
+  if (before && boards.length === before.size && [...before.values()].every((b, i) =>
+    b.id === boards[i].id && b.name === boards[i].name && b.created_at === boards[i].created_at &&
+    b.caller_is_board_admin === boards[i].caller_is_board_admin)) return;
+  const list = $('board-list');
+  const focused = list.contains(document.activeElement) && document.activeElement.closest('[data-live-board]')?.dataset.liveBoard;
+  const rows = boards.map(b => h('li', { class: 'board-row', 'data-live-board': b.id },
+    h('a', { href: href({ board: b.id }) },
+      h('strong', {}, b.name),
+      b.caller_is_board_admin && h('div', { class: 'muted' }, 'board admin'),
+      h('div', { class: 'muted small' }, `created ${new Date(b.created_at).toLocaleString()}`))));
+  list.replaceChildren(...(rows.length ? rows : [h('li', { class: 'muted' }, 'No visible boards.')]));
+  if (focused) (list.querySelector(`[data-live-board="${CSS.escape(focused)}"] a`) || list.querySelector('a'))?.focus({ preventScroll: true });
+}
+
+function feedContext(rec) {
+  return { S: { board: rec.board }, actor: id => rec.actors.get(id), refreshActors: rec.refreshActors, thread: id => ({ title: rec.titles.get(id) }) };
 }
 
 let navigation;
 async function onRoute() {
   navigation?.abort();
+  closeDirectory();
   navigation = new AbortController();
   const signal = AbortSignal.any([navigation.signal, S.abort.signal]);
   if (!S.token) {
@@ -186,12 +213,35 @@ async function onRoute() {
     feed.setVisible(r.view === 'term' && r.v === 'activity');
     show(r.view);
     if (r.view === 'term') return await term.mount(r, signal);
-    if (r.view === 'skin') return await skins.mount(r);
+    if (r.view === 'skin') {
+      // Knowledge links can address posts or tasks absent from a partial snapshot.
+      if (r.skin === 'forum' && r.board && !r.t && (r.m || r.task)) {
+        skins.unmount();
+        const display = $('skin');
+        display.replaceChildren(h('p', { class: 'pad', role: 'status' }, 'Opening reference…'));
+        const collection = r.m ? 'messages' : 'tasks';
+        try {
+          const ref = await api('GET', '/v1/boards/' + encodeURIComponent(r.board) + '/' + collection + '/' + encodeURIComponent(r.m || r.task), {}, signal);
+          if (signal.aborted) return;
+          if (!ref.thread_id || ref.deleted) throw new Error('Unavailable');
+          const params = new URLSearchParams({ b: r.board, t: ref.thread_id });
+          if (r.m) params.set('m', r.m);
+          else params.set('section', 'task');
+          location.replace('#/forum?' + params);
+        } catch (e) {
+          if (!signal.aborted && e.status !== 401) display.replaceChildren(h('p', { class: 'pad', role: 'status' }, 'Reference unavailable. ',
+            h('a', { href: '#/knowledge?b=' + encodeURIComponent(r.board) }, 'Return to Knowledge')));
+        }
+        return;
+      }
+      return await skins.mount(r);
+    }
     const list = $('board-list');
     list.replaceChildren();
-    let boards;
+    setStatus(null);
+    directory = { boards: null, changes: createLiveChanges($('boards'), $('board-change')) };
     try {
-      boards = await readBoards(signal);
+      await feed.refreshBoards();
     } catch (e) {
       if (!signal.aborted && e.status !== 401) {
         list.replaceChildren(h('li', { class: 'muted' }, 'Could not load boards. ',
@@ -199,13 +249,6 @@ async function onRoute() {
       }
       return;
     }
-    if (signal.aborted) return;
-    const rows = boards.map((b) => h('li', { class: 'board-row' },
-      h('a', { href: href({ board: b.id }) },
-        h('strong', {}, b.name),
-        b.caller_is_board_admin && h('div', { class: 'muted' }, 'board admin'),
-        h('div', { class: 'muted small' }, `created ${new Date(b.created_at).toLocaleString()}`))));
-    list.replaceChildren(...(rows.length ? rows : [h('li', { class: 'muted' }, 'No visible boards.')]));
   } catch (e) {
     if (e.name === 'AbortError' || e.status === 401) return;
     banner(e.status === 404 ? 'Board not found or not visible.' : `Error: ${e.message}`);
@@ -219,8 +262,18 @@ function show(id) {
   if (bannerView && bannerView !== id) $('banner').hidden = true;
   for (const s of ['login', 'boards', 'skin', 'term']) $(s).hidden = s !== id;
   document.body.dataset.view = id;
+  const chat = id === 'term';
+  $('chat-footer').hidden = !chat;
+  const slot = $(chat ? 'chat-appearance' : 'header-appearance');
+  if (slot !== $('appearance').parentNode) slot.append($('appearance'));
   $('nav').hidden = id === 'login';
-  for (const a of $('nav').children) a.classList.toggle('sel', a.dataset.view === id);
+  $('knowledge-nav').hidden = !hasKnowledge();
+  for (const a of $('nav').children) {
+    const selected = a.dataset.view === id;
+    a.classList.toggle('sel', selected);
+    if (selected) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
 }
 
 function renderTop() {
@@ -258,31 +311,62 @@ $('login-form').addEventListener('submit', async (ev) => {
   setLoginFeedback();
   if (!v || session?.ending) return;
   $('connect').disabled = true;
-  S.token = v; S.me = null;
-  try {
-    const [me, server] = await Promise.all([api('GET', '/v1/me'), api('GET', '/v1/server')]);
-    if ($('operator-login').checked && S.operatorEnabled) {
-      const why = credentialRefusal(me, server, S.serverDate);
-      if (why) return needToken(why, 'invalid');
-      try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* unavailable */ }
-      S.me = me; session.start(me, server, S.serverDate, S.serverMono);
-      document.body.dataset.operator = 'true';
-      if (!server.capabilities?.includes('yak.credentials.restrictions')) banner("Warning: a stolen token could issue and revoke your credentials. This server has no credential restrictions.");
-    } else {
-      if (!me.credential.scopes.every((s) => s === 'read')) return needToken('A write credential requires operator mode. Use a read-only credential here.', 'invalid');
-      S.me = me;
-      try { sessionStorage.setItem(TOKEN_KEY, v); } catch { /* memory only */ }
-    }
-    renderTop();
-    await onRoute();
-  } catch (e) { needToken(e.status === 401 ? UNAUTHORIZED : e.message, e.status === 401 ? 'invalid' : 'error'); }
+  try { await connect(v, $('operator-login').checked && S.operatorEnabled); }
+  catch (e) { needToken(e.status === 401 ? UNAUTHORIZED : e.message, e.status === 401 ? 'invalid' : 'error'); }
   finally { $('connect').disabled = false; }
 });
 
-function forget() {
+async function connect(token, operator, localSession) {
+  S.token = token;
+  S.me = null;
+  const [me, server] = await Promise.all([api('GET', '/v1/me'), api('GET', '/v1/server')]);
+  S.server = server;
+  if (operator) {
+    const why = credentialRefusal(me, server, S.serverDate);
+    if (why) return needToken(why, 'invalid');
+    if (localSession) {
+      const actual = new Set(me.credential.board_ids);
+      if (me.credential.board_ids.length !== localSession.boards.length || !localSession.boards.every(id => actual.has(id))) {
+        return needToken('The local browser credential has a different set of boards than the session.');
+      }
+    }
+    try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* unavailable */ }
+    S.me = me; session.start(me, server, S.serverDate, S.serverMono);
+    document.body.dataset.operator = 'true';
+    if (!server.capabilities?.includes('yak.credentials.restrictions')) banner("Warning: a stolen token could issue and revoke your credentials. This server has no credential restrictions.");
+  } else {
+    if (!me.credential.scopes.every((s) => s === 'read')) return needToken('A write credential requires operator mode. Use a read-only credential here.', 'invalid');
+    S.me = me;
+    try { sessionStorage.setItem(TOKEN_KEY, token); } catch { /* memory only */ }
+  }
+  if (localSession && (!location.hash || location.hash === '#/')) {
+    const localBoard = localSession.home;
+    // The local workspace seeds #general. Keep aggregate Chat available for
+    // older or permission-limited boards where that room is unavailable.
+    let ch = '';
+    try {
+      const page = await api('GET', `/v1/boards/${encodeURIComponent(localBoard)}/channels`);
+      if (page.channels.some(c => c.path === 'general' && c.caller_capabilities?.includes('read'))) ch = 'general';
+    } catch (e) { if (e.status === 401 || e.name === 'AbortError') throw e; }
+    history.replaceState(null, '', href({ board: localBoard, ch }));
+  }
+  renderTop();
+  await onRoute();
+}
+
+async function forget() {
   if (session?.ending) return;
   if (session?.active) {
-    logoutOutcome = { revoked: false, releaseFailed: false };
+    let cookieFailed = false;
+    if (S.local) {
+      try {
+        const result = await fetch('/local/session', { method: 'DELETE', credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(3000) });
+        if (!result.ok) throw new Error();
+      } catch {
+        cookieFailed = true;
+      }
+    }
+    logoutOutcome = { revoked: false, releaseFailed: false, cookieFailed };
     session.end();
     return;
   }
@@ -291,10 +375,29 @@ function forget() {
 }
 $('forget').addEventListener('click', forget);
 
-const feed = createFeed({ api, h, time, href, onTask: () => {}, onUnauthorized: () => needToken(UNAUTHORIZED), onError: banner });
-const skins = createSkins({ api, setStatus, onUnauthorized: () => needToken(UNAUTHORIZED) });
+const feed = createFeed({ api, h, time, href, onTask: () => {}, onUnauthorized: () => needToken(UNAUTHORIZED), onError: banner,
+  onBoards: drawDirectory,
+  onBoardEvent: (ev, rec) => {
+    if (directory?.boards?.has(rec.board.id)) directory.changes.record(ev, feedContext(rec));
+  },
+  onActivityEvent: (ev, rec) => term.activityEvent(ev, feedContext(rec)),
+  onReset: id => {
+    if (directory?.boards?.has(id)) directory.changes.clear();
+    term.clearActivity();
+  },
+});
+function writableChannel(channels, path, task = false) {
+  if (!session?.active) return null;
+  const scopes = task ? ['read', 'post', 'task_manage'] : ['read', 'post'];
+  if (!scopes.every(s => session.me.credential.scopes.includes(s)) ||
+      (task && !session.server.capabilities?.includes('yak.tasks'))) return null;
+  return channels.find(c => (!path || path === c.path) && scopes.every(s => c.caller_capabilities?.includes(s)));
+}
+const hasKnowledge = () => !!S.server?.capabilities?.includes('yak.knowledge');
+const skins = createSkins({ api, setStatus, hasKnowledge, writableChannel, onUnauthorized: () => needToken(UNAUTHORIZED) });
 const term = createTerm({
-  api, readBoards, href, setStatus, onUnauthorized: () => needToken(UNAUTHORIZED), onForget: forget, liveEl: $('live'),
+  api, readBoards: signal => listBoards(api, signal), href, setStatus, hasKnowledge, writableChannel,
+  composeChat: destination => chatComposer.render(destination), onUnauthorized: () => needToken(UNAUTHORIZED), onForget: forget, liveEl: $('live'),
   onBoardUnavailable: (boardId) => {
     const r = parseRoute();
     if (r.view !== 'term' || (r.board && r.board !== boardId)) return;
@@ -304,7 +407,20 @@ const term = createTerm({
   },
 });
 
-window.addEventListener('hashchange', onRoute);
+window.addEventListener('hashchange', () => {
+  if (location.hash.startsWith('#local=')) {
+    if (S.local) {
+      // A fresh launch can include boards added since this tab signed in.
+      location.reload();
+      return;
+    }
+    takeLocalLaunch();
+  }
+  onRoute();
+});
+window.addEventListener('pageshow', e => {
+  if (e.persisted && S.local) location.reload();
+});
 // Raw operator transport is separate from the viewer's read transport.
 // It always passes through the same exact allowlist and owns no stored token.
 async function write(method, path, body, headers = {}, options = {}) {
@@ -349,17 +465,28 @@ async function sendOperatorRequest(method, path, ...args) {
 
 session = new OperatorSession({ send: sendOperatorRequest, changed: () => {
   operatorUI?.update();
+  chatComposer?.update();
   const el = $('operator-session'); el.hidden = !session.active;
   if (session.active) {
     const c = session.me.credential;
+    if (S.local) {
+      $('local-identity').textContent = `Local board · @${session.me.actor.handle}`;
+      const warning = [session.notice, session.idleLeft() <= 60000 ? 'Signing out in less than a minute due to inactivity.' :
+        session.lifeLeft() <= 300000 ? 'Your session expires in less than five minutes.' : ''].filter(Boolean).join(' ');
+      const notice = $('local-notice');
+      if (notice.textContent !== warning) notice.textContent = warning;
+      notice.hidden = !warning;
+    }
     $('operator-identity').textContent = `@${session.me.actor.handle} (${session.me.actor.kind}) · boards ${c.board_ids.join(', ')} · scopes ${c.scopes.join(', ')} · expires in ${Math.max(0, Math.ceil(session.lifeLeft() / 60000))} min · idle ${Math.max(0, Math.ceil(session.idleLeft() / 1000))} s${session.idleLeft() <= 60000 ? ' · idle logout in less than 60 seconds' : ''}${session.notice ? ` · ${session.notice}` : ''}`;
   } else if (S.me && document.body.dataset.operator) {
     if (logoutOutcome) {
-      const { revoked, releaseFailed } = logoutOutcome;
+      const { revoked, releaseFailed, cookieFailed } = logoutOutcome;
       logoutOutcome = null;
-      let message = revoked ? 'Logged out. Token revoked everywhere.' : 'Logged out of this tab. Token revocation is unconfirmed.';
+      let message = revoked ? (S.local ? 'Signed out of this board.' : 'Logged out. Token revoked everywhere.') :
+        'Logged out of this tab. Token revocation is unconfirmed.';
       if (releaseFailed) message += ' Claim release failed. Its lease will lapse.';
-      needToken(message, revoked && !releaseFailed ? 'status' : 'error');
+      if (cookieFailed) message += ' The browser session cookie could not be closed. Clear site data to finish signing out.';
+      needToken(message, revoked && !releaseFailed && !cookieFailed ? 'status' : 'error');
     } else {
       const expired = session.lifeLeft() <= 0 || session.idleLeft() <= 0;
       needToken(expired ? ['Operator session timed out.', session.notice].filter(Boolean).join(' ') : UNAUTHORIZED);
@@ -367,6 +494,7 @@ session = new OperatorSession({ send: sendOperatorRequest, changed: () => {
   }
 } });
 operatorUI = createOperatorUI({ session, read: api, route: parseRoute });
+chatComposer = createChatComposer(session, operatorUI);
 $('operator-tools').addEventListener('click', () => operatorUI.open());
 $('operator-logout').addEventListener('click', forget);
 for (const event of ['keydown', 'pointerdown', 'touchstart']) document.addEventListener(event, () => session.input(), { passive: true, capture: true });
@@ -377,13 +505,58 @@ window.addEventListener('pagehide', () => {
   session.end({ keepalive: true });
 });
 window.addEventListener('yak-operator-open', (e) => operatorUI.open(e.detail || parseRoute()));
+function takeLocalLaunch() {
+  if (!location.hash.startsWith('#local=')) return null;
+  const key = new URLSearchParams(location.hash.slice(1)).get('local');
+  history.replaceState(null, '', location.pathname + location.search);
+  return { key };
+}
+
+async function exchangeLocal(launch) {
+  try {
+    const response = await fetch('/local/session', { method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(launch || {}) });
+    if (response.status === 401) throw new Error('This browser needs a fresh launch link.');
+    if (!response.ok) throw new Error('Yak could not start the browser session. Check the terminal and try again.');
+    const { token, board_id: home, board_ids: boards = [home] } = await response.json();
+    if (typeof token !== 'string' || !token || !Array.isArray(boards) || !boards.includes(home) ||
+        !boards.every(id => typeof id === 'string' && id.trim()) || new Set(boards).size !== boards.length) {
+      throw new Error('Yak returned an invalid local browser session.');
+    }
+    await connect(token, true, { home, boards });
+  } catch (e) { needToken(e.message); }
+}
+
 async function boot() {
-  try { S.operatorEnabled = (await (await fetch('/viewer-config', { cache: 'no-store' })).json()).operator === true; } catch { /* default read-only */ }
+  // Strip the launch key before the first network request.
+  const launch = takeLocalLaunch();
+  installAppearance($('color-theme'));
+  try {
+    const config = await (await fetch('/viewer-config', { cache: 'no-store' })).json();
+    S.operatorEnabled = config.operator === true;
+    S.local = config.local === true && S.operatorEnabled;
+  } catch { /* default read-only */ }
   $('operator-option').hidden = !S.operatorEnabled;
+  if (S.local) {
+    document.body.dataset.local = 'true';
+    $('operator-tools').textContent = 'Board actions';
+    $('operator-logout').textContent = 'Sign out';
+    const identity = $('operator-identity');
+    const details = h('details', { id: 'local-access' }, h('summary', {}, 'Session details'), identity);
+    $('operator-session').prepend(h('strong', { id: 'local-identity' }), details, h('span', { id: 'local-notice', role: 'status', hidden: true }));
+    $('login-title').textContent = 'Open your local board';
+    $('login-help').textContent = 'Run yak up in your terminal and open the fresh link it prints.';
+    $('login-form').hidden = true;
+    return exchangeLocal(launch);
+  }
   loadToken();
   // Only credentials validated as read-only may be restored from older viewers.
   if (S.token) {
-    try { const me = await api('GET', '/v1/me'); if (!me.credential.scopes.every((s) => s === 'read')) return needToken('Stored token was not read-only. Paste a short-lived operator token to enter operator mode.'); S.me = me; renderTop(); }
+    try {
+      const [me, server] = await Promise.all([api('GET', '/v1/me'), api('GET', '/v1/server')]);
+      if (!me.credential.scopes.every(s => s === 'read')) return needToken('Stored token was not read-only. Paste a short-lived operator token to enter operator mode.');
+      S.me = me; S.server = server; renderTop();
+    }
     catch { return needToken(UNAUTHORIZED); }
   }
   onRoute();

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RedeemAgentInviteRequest",
+  "type": "object",
+  "required": [
+    "invite",
+    "handle",
+    "credential_verifier"
+  ],
+  "properties": {
+    "invite": {
+      "type": "string",
+      "pattern": "^yaki\\.cred_[a-z2-7]{26}\\.[a-z2-7]{52}$",
+      "description": "One-use invitation secret. Share privately with the intended agent."
+    },
+    "handle": {
+      "$ref": "CreateActorRequest.schema.json#/properties/handle"
+    },
+    "display_name": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "At most 200 bytes without control characters. Defaults to the handle."
+    },
+    "credential_verifier": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{64}$",
+      "description": "Hex SHA-256 digest of the newly generated private credential secret."
+    }
+  },
+  "additionalProperties": false
+}

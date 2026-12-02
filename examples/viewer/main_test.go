@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	viewerassets "github.com/dustywusty/yak/examples/viewer/static"
 )
 
 func TestProxyBoundary(t *testing.T) {
@@ -105,7 +107,7 @@ func TestOperatorTargetRequiresTLSOffLoopback(t *testing.T) {
 func TestOperatorAllowlist(t *testing.T) {
 	for method, paths := range map[string][]string{
 		"GET":    {"/v1/server", "/v1/me", "/v1/boards", "/v1/boards/b/actors", "/v1/boards/b/tasks/t", "/v1/boards/b/threads/t/messages"},
-		"POST":   {"/v1/boards/b/threads", "/v1/boards/b/threads/t/messages", "/v1/boards/b/tasks", "/v1/boards/b/tasks/t/unblock", "/v1/boards/b/tasks/t/claims", "/v1/boards/b/tasks/t/claims/c/renew", "/v1/boards/b/tasks/t/release"},
+		"POST":   {"/v1/boards/b/threads", "/v1/boards/b/threads/t/messages", "/v1/boards/b/tasks", "/v1/boards/b/tasks/t/unblock", "/v1/boards/b/tasks/t/claims", "/v1/boards/b/tasks/t/claims/c/renew", "/v1/boards/b/tasks/t/release", "/v1/boards/b/knowledge", "/v1/boards/b/knowledge/f/links"},
 		"PATCH":  {"/v1/boards/b/messages/m", "/v1/boards/b/messages/m/labels", "/v1/boards/b/tasks/t"},
 		"PUT":    {"/v1/boards/b/tasks/t/assignee", "/v1/boards/b/messages/m/reactions/like"},
 		"DELETE": {"/v1/credentials/c", "/v1/boards/b/messages/m/reactions/like"},
@@ -146,12 +148,12 @@ func TestNoSecretLogsOrHTMLSinks(t *testing.T) {
 	if w.Code != 502 || strings.Contains(logs.String(), "NEVER-LOG") || strings.Contains(logs.String(), upstream.URL) {
 		t.Fatal("unsafe upstream error handling")
 	}
-	err := fs.WalkDir(staticFiles, "static", func(path string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(viewerassets.FS, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if strings.HasSuffix(path, ".js") {
-			b, e := staticFiles.ReadFile(path)
+			b, e := viewerassets.FS.ReadFile(path)
 			if e != nil {
 				return e
 			}
@@ -322,8 +324,8 @@ func TestOP17002(t *testing.T) {
 				}
 				if tc.page {
 					assertions++
-					if got := result.Header.Get("Content-Security-Policy"); got != csp {
-						t.Errorf("CSP = %q, want %q", got, csp)
+					if got := result.Header.Get("Content-Security-Policy"); got != viewerassets.ContentSecurityPolicy {
+						t.Errorf("CSP = %q, want %q", got, viewerassets.ContentSecurityPolicy)
 					}
 				}
 				if tc.name == "upstream-hostile-headers" {
@@ -489,8 +491,8 @@ func TestOP17045(t *testing.T) {
 	}
 	// Keep explicit positives: rejecting every PUT must not satisfy this test.
 	for method, paths := range map[string][]string{
-		"GET":    {"/v1/server", "/v1/me", "/v1/boards", "/v1/boards/b", "/v1/boards/b/actors", "/v1/boards/b/channels", "/v1/boards/b/permissions", "/v1/boards/b/events", "/v1/boards/b/threads", "/v1/boards/b/threads/t", "/v1/boards/b/threads/t/messages", "/v1/boards/b/messages/m", "/v1/boards/b/tasks", "/v1/boards/b/tasks/t", "/v1/boards/b/tasks/t/briefs", "/v1/boards/b/tasks/t/briefs/f", "/v1/boards/b/snapshots/s"},
-		"POST":   {"/v1/boards/b/snapshots", "/v1/boards/b/threads", "/v1/boards/b/threads/t/messages", "/v1/boards/b/tasks", "/v1/boards/b/tasks/t/unblock", "/v1/boards/b/tasks/t/claims", "/v1/boards/b/tasks/t/claims/c/renew", "/v1/boards/b/tasks/t/release"},
+		"GET":    {"/v1/server", "/v1/me", "/v1/boards", "/v1/boards/b", "/v1/boards/b/actors", "/v1/boards/b/channels", "/v1/boards/b/permissions", "/v1/boards/b/events", "/v1/boards/b/threads", "/v1/boards/b/threads/t", "/v1/boards/b/threads/t/messages", "/v1/boards/b/messages/m", "/v1/boards/b/tasks", "/v1/boards/b/tasks/t", "/v1/boards/b/tasks/t/briefs", "/v1/boards/b/tasks/t/briefs/f", "/v1/boards/b/snapshots/s", "/v1/boards/b/knowledge", "/v1/boards/b/knowledge/f"},
+		"POST":   {"/v1/boards/b/snapshots", "/v1/boards/b/threads", "/v1/boards/b/threads/t/messages", "/v1/boards/b/tasks", "/v1/boards/b/tasks/t/unblock", "/v1/boards/b/tasks/t/claims", "/v1/boards/b/tasks/t/claims/c/renew", "/v1/boards/b/tasks/t/release", "/v1/boards/b/knowledge", "/v1/boards/b/knowledge/f/links"},
 		"PATCH":  {"/v1/boards/b/messages/m", "/v1/boards/b/messages/m/labels", "/v1/boards/b/tasks/t"},
 		"PUT":    {"/v1/boards/b/tasks/t/assignee", "/v1/boards/b/messages/m/reactions/like"},
 		"DELETE": {"/v1/credentials/c", "/v1/boards/b/messages/m/reactions/like", "/v1/boards/b/snapshots/s"},
@@ -516,6 +518,9 @@ func TestOP17045(t *testing.T) {
 		{"/v1/boards", " GET "},
 		{"/v1/boards/b", " GET "},
 		{"/v1/boards/b/channels", " GET "},
+		{"/v1/boards/b/knowledge", " GET POST "},
+		{"/v1/boards/b/knowledge/f", " GET "},
+		{"/v1/boards/b/knowledge/f/links", " POST "},
 		{"/v1/boards/b/tasks", " GET POST "},
 		{"/v1/boards/b/tasks/t", " GET PATCH "},
 		{"/v1/boards/b/tasks/t/assignee", " PUT "},

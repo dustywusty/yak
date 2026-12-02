@@ -1,0 +1,5 @@
+{
+  "kind": "task",
+  "target": "tsk_rehearsal",
+  "title": "Measure the retry window"
+}

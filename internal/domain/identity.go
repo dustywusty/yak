@@ -37,6 +37,7 @@ type CredentialView struct {
 	Label                string     `json:"label"`
 	Scopes               []string   `json:"scopes"`
 	BoardIDs             []string   `json:"board_ids"`
+	ChannelPath          string     `json:"channel_path,omitempty"`
 	CreatedAt            time.Time  `json:"created_at"`
 	ExpiresAt            time.Time  `json:"expires_at"`
 	RevokedAt            *time.Time `json:"revoked_at"`
@@ -71,42 +72,79 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 	if !ok || credID == "" || secret == "" {
 		return nil, errUnauthenticated
 	}
-	var (
-		p        Principal
-		ver      []byte
-		revoked  *time.Time
-		disabled *time.Time
-		actorAdm bool
-	)
-	err := s.DB.QueryRow(ctx, `SELECT c.id, c.actor_id, a.handle, a.server_admin, c.scopes, c.board_ids, c.verifier, c.expires_at, c.revoked_at, a.disabled_at, c.may_manage_credentials, c.may_delegate
-		FROM credentials c JOIN actors a ON a.id=c.actor_id WHERE c.id=$1`, credID).
-		Scan(&p.CredentialID, &p.ActorID, &p.Handle, &actorAdm, &p.Scopes, &p.BoardIDs, &ver, &p.ExpiresAt, &revoked, &disabled, &p.MayManageCredentials, &p.MayDelegate)
+	cred, err := loadAuthCredential(ctx, s.DB, credID)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, errUnauthenticated
+		return nil, err
+	}
+	if subtle.ConstantTimeCompare(cred.verifier, verifier(secret)) != 1 {
+		return nil, errUnauthenticated
+	}
+	if err := cred.checkValidity(ctx, s.DB, s.Now()); err != nil {
+		return nil, err
+	}
+	if home := s.localHomeBoard.Load(); home != nil && cred.ChannelPath == "general" && len(cred.BoardIDs) == 1 && cred.BoardIDs[0] != *home {
+		// Direct invites have a human issuer. Only an exchange from the
+		// home board can issue a same-actor child bound to another board.
+		var exchanged bool
+		err := s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM credentials c JOIN credentials src
+			ON src.id=c.issued_by_credential_id AND src.actor_id=c.actor_id
+			WHERE c.id=$1 AND src.board_ids=$2 AND src.channel_path='general')`, credID, []string{*home}).Scan(&exchanged)
+		if err != nil {
+			return nil, err
 		}
-		return nil, err
+		if exchanged {
+			cred.directoryHome = *home
+		}
 	}
-	if subtle.ConstantTimeCompare(ver, verifier(secret)) != 1 || revoked != nil || disabled != nil || !s.Now().Before(p.ExpiresAt) {
+	return &cred.Principal, nil
+}
+
+type authCredential struct {
+	Principal
+	kind     string
+	verifier []byte
+	inactive bool
+}
+
+func loadAuthCredential(ctx context.Context, q querier, credID string) (*authCredential, error) {
+	var c authCredential
+	var actorAdmin bool
+	const query = `SELECT c.id, c.actor_id, a.handle, a.kind, a.server_admin, c.scopes, c.board_ids, COALESCE(c.channel_path,''), c.verifier, c.expires_at,
+		(c.revoked_at IS NOT NULL OR a.disabled_at IS NOT NULL), c.may_manage_credentials, c.may_delegate
+		FROM credentials c JOIN actors a ON a.id=c.actor_id WHERE c.id=$1`
+	err := q.QueryRow(ctx, query, credID).Scan(&c.CredentialID, &c.ActorID, &c.Handle, &c.kind, &actorAdmin, &c.Scopes, &c.BoardIDs,
+		&c.ChannelPath, &c.verifier, &c.ExpiresAt, &c.inactive, &c.MayManageCredentials, &c.MayDelegate)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errUnauthenticated
 	}
-	// A self-issued credential is only as valid as its issuance chain:
-	// revoking a credential disables everything its actor minted from it.
-	// The chain stops at credentials issued by a different actor.
-	var brokenAncestor bool
-	if err := s.DB.QueryRow(ctx, `WITH RECURSIVE chain(id, actor_id, parent, revoked_at, depth) AS (
-			SELECT id, actor_id, issued_by_credential_id, revoked_at, 0 FROM credentials WHERE id=$1
-			UNION ALL
-			SELECT c.id, c.actor_id, c.issued_by_credential_id, c.revoked_at, chain.depth+1
-			FROM credentials c JOIN chain ON c.id = chain.parent AND c.actor_id = chain.actor_id WHERE chain.depth < 64)
-		SELECT EXISTS(SELECT 1 FROM chain WHERE depth > 0 AND revoked_at IS NOT NULL)`, credID).Scan(&brokenAncestor); err != nil {
+	if err != nil {
 		return nil, err
 	}
-	if brokenAncestor {
-		return nil, errUnauthenticated
+	c.ServerAdmin = actorAdmin && (slices.Contains(c.Scopes, authz.AllScopes) || slices.Contains(c.Scopes, authz.ServerAdmin))
+	return &c, nil
+}
+
+// Cross-actor issuance starts an independent chain. UNION also terminates on
+// a malformed cycle without imposing a depth limit on revocation checks.
+const credentialChain = `WITH RECURSIVE chain(id, actor_id, parent) AS (
+	SELECT id, actor_id, issued_by_credential_id FROM credentials WHERE id=$1
+	UNION
+	SELECT c.id, c.actor_id, c.issued_by_credential_id FROM credentials c
+	JOIN chain ON c.id=chain.parent AND c.actor_id=chain.actor_id)
+	SELECT id FROM chain`
+
+func (c *authCredential) checkValidity(ctx context.Context, q querier, now time.Time) error {
+	if c.inactive || !now.Before(c.ExpiresAt) {
+		return errUnauthenticated
 	}
-	p.ServerAdmin = actorAdm && (slices.Contains(p.Scopes, authz.AllScopes) || slices.Contains(p.Scopes, authz.ServerAdmin))
-	return &p, nil
+	var broken bool
+	if err := q.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM credentials WHERE id IN ("+credentialChain+") AND (revoked_at IS NOT NULL OR expires_at <= $2))", c.CredentialID, now).Scan(&broken); err != nil {
+		return err
+	}
+	if broken {
+		return errUnauthenticated
+	}
+	return nil
 }
 
 func requireServerAdmin(p *Principal) error {
@@ -160,16 +198,21 @@ func (s *Service) Bootstrap(ctx context.Context, handle, displayName string, ttl
 }
 
 func insertCredential(ctx context.Context, tx pgx.Tx, now time.Time, actorID string, issuer *string, label string, scopes, boardIDs []string, exp time.Time, mayManageCredentials, mayDelegate bool) (*IssuedCredential, error) {
-	id := ids.New("cred")
+	c := CredentialView{ID: ids.New("cred"), ActorID: actorID, Label: label, Scopes: scopes, BoardIDs: boardIDs,
+		CreatedAt: now, ExpiresAt: exp, MayManageCredentials: mayManageCredentials, MayDelegate: mayDelegate}
 	secret := ids.Secret()
-	if _, err := tx.Exec(ctx, `INSERT INTO credentials(id, actor_id, issued_by_credential_id, label, scopes, board_ids, verifier, created_at, expires_at, may_manage_credentials, may_delegate)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, id, actorID, issuer, label, scopes, boardIDs, verifier(secret), now, exp, mayManageCredentials, mayDelegate); err != nil {
+	if err := storeCredential(ctx, tx, c, issuer, verifier(secret)); err != nil {
 		return nil, err
 	}
-	return &IssuedCredential{
-		Credential: CredentialView{MayManageCredentials: mayManageCredentials, MayDelegate: mayDelegate, ID: id, ActorID: actorID, Label: label, Scopes: scopes, BoardIDs: boardIDs, CreatedAt: now, ExpiresAt: exp},
-		Token:      tokenPrefix + id + "." + secret,
-	}, nil
+	return &IssuedCredential{Credential: c, Token: tokenPrefix + c.ID + "." + secret}, nil
+}
+
+func storeCredential(ctx context.Context, tx pgx.Tx, c CredentialView, issuer *string, digest []byte) error {
+	_, err := tx.Exec(ctx, `INSERT INTO credentials(id, actor_id, issued_by_credential_id, label, scopes, board_ids,
+		channel_path, verifier, created_at, expires_at, may_manage_credentials, may_delegate)
+		VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8,$9,$10,$11,$12)`, c.ID, c.ActorID, issuer, c.Label, c.Scopes, c.BoardIDs,
+		c.ChannelPath, digest, c.CreatedAt, c.ExpiresAt, c.MayManageCredentials, c.MayDelegate)
+	return err
 }
 
 // CreateActorRequest is the normalized body of POST /v1/actors.
@@ -180,28 +223,41 @@ type CreateActorRequest struct {
 	OwnerActorID *string `json:"owner_actor_id"`
 }
 
-func (s *Service) CreateActor(ctx context.Context, p *Principal, idem *Idem, req CreateActorRequest) (*Result, error) {
-	if err := requireServerAdmin(p); err != nil {
-		return nil, err
-	}
+func (req *CreateActorRequest) normalize() error {
 	req.Handle = strings.ToLower(req.Handle)
 	if !handleRE.MatchString(req.Handle) {
-		return nil, Validation("handle must match [a-z0-9][a-z0-9_-]{0,62}")
+		return Validation("handle must match [a-z0-9][a-z0-9_-]{0,62}")
 	}
 	if !slices.Contains([]string{"human", "agent", "service"}, req.Kind) {
-		return nil, Validation("kind must be human, agent, or service")
+		return Validation("kind must be human, agent, or service")
 	}
 	if req.DisplayName == "" {
 		req.DisplayName = req.Handle
 	}
 	if len(req.DisplayName) > 200 {
-		return nil, Validation("display_name exceeds 200 bytes")
+		return Validation("display_name exceeds 200 bytes")
+	}
+	return nil
+}
+
+func insertActor(ctx context.Context, tx pgx.Tx, now time.Time, req CreateActorRequest) (ActorView, error) {
+	a := ActorView{ID: ids.New("act"), Kind: req.Kind, Handle: req.Handle, DisplayName: req.DisplayName, OwnerActorID: req.OwnerActorID, CreatedAt: now}
+	_, err := tx.Exec(ctx, `INSERT INTO actors(id, kind, handle, display_name, owner_actor_id, created_at) VALUES ($1,$2,$3,$4,$5,$6)`,
+		a.ID, a.Kind, a.Handle, a.DisplayName, a.OwnerActorID, now)
+	return a, err
+}
+
+func (s *Service) CreateActor(ctx context.Context, p *Principal, idem *Idem, req CreateActorRequest) (*Result, error) {
+	if err := requireServerAdmin(p); err != nil {
+		return nil, err
+	}
+	if err := req.normalize(); err != nil {
+		return nil, err
 	}
 	idem.Request = req
 	return s.serverMutation(ctx, p, idem, func(tx pgx.Tx, now time.Time) (*Result, error) {
-		a := ActorView{ID: ids.New("act"), Kind: req.Kind, Handle: req.Handle, DisplayName: req.DisplayName, OwnerActorID: req.OwnerActorID, CreatedAt: now}
-		if _, err := tx.Exec(ctx, `INSERT INTO actors(id, kind, handle, display_name, owner_actor_id, created_at) VALUES ($1,$2,$3,$4,$5,$6)`,
-			a.ID, a.Kind, a.Handle, a.DisplayName, a.OwnerActorID, now); err != nil {
+		a, err := insertActor(ctx, tx, now, req)
+		if err != nil {
 			return nil, err
 		}
 		if err := writeAudit(ctx, tx, now, nil, p, "actor.create", "actor", a.ID, "", map[string]any{"handle": a.Handle}); err != nil {
@@ -278,8 +334,8 @@ func (s *Service) Me(ctx context.Context, p *Principal) (*MeView, error) {
 
 func getCredential(ctx context.Context, q querier, id string) (*CredentialView, error) {
 	var c CredentialView
-	err := q.QueryRow(ctx, `SELECT id, actor_id, label, scopes, board_ids, created_at, expires_at, revoked_at, may_manage_credentials, may_delegate FROM credentials WHERE id=$1`, id).
-		Scan(&c.ID, &c.ActorID, &c.Label, &c.Scopes, &c.BoardIDs, &c.CreatedAt, &c.ExpiresAt, &c.RevokedAt, &c.MayManageCredentials, &c.MayDelegate)
+	err := q.QueryRow(ctx, `SELECT id, actor_id, label, scopes, board_ids, created_at, expires_at, revoked_at, may_manage_credentials, may_delegate, COALESCE(channel_path,'') FROM credentials WHERE id=$1`, id).
+		Scan(&c.ID, &c.ActorID, &c.Label, &c.Scopes, &c.BoardIDs, &c.CreatedAt, &c.ExpiresAt, &c.RevokedAt, &c.MayManageCredentials, &c.MayDelegate, &c.ChannelPath)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, NotFound("credential")
 	}
@@ -417,14 +473,14 @@ func (s *Service) ListCredentials(ctx context.Context, p *Principal, actorID str
 	if actorID != p.ActorID && !p.ServerAdmin {
 		return nil, nil, Forbidden("server administration required")
 	}
-	rows, err := s.DB.Query(ctx, `SELECT id, actor_id, label, scopes, board_ids, created_at, expires_at, revoked_at, may_manage_credentials, may_delegate FROM credentials
+	rows, err := s.DB.Query(ctx, `SELECT id, actor_id, label, scopes, board_ids, created_at, expires_at, revoked_at, may_manage_credentials, may_delegate, COALESCE(channel_path,'') FROM credentials
 		WHERE actor_id=$1 AND (NOT $2 OR (created_at, id) > ($3, $4)) ORDER BY created_at, id LIMIT $5`, actorID, has, t, id, pg.Limit+1)
 	if err != nil {
 		return nil, nil, err
 	}
 	l, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (CredentialView, error) {
 		var c CredentialView
-		err := r.Scan(&c.ID, &c.ActorID, &c.Label, &c.Scopes, &c.BoardIDs, &c.CreatedAt, &c.ExpiresAt, &c.RevokedAt, &c.MayManageCredentials, &c.MayDelegate)
+		err := r.Scan(&c.ID, &c.ActorID, &c.Label, &c.Scopes, &c.BoardIDs, &c.CreatedAt, &c.ExpiresAt, &c.RevokedAt, &c.MayManageCredentials, &c.MayDelegate, &c.ChannelPath)
 		return c, err
 	})
 	if err != nil {

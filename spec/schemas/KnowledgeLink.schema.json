@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "KnowledgeLink",
+  "type": "object",
+  "required": [
+    "kind",
+    "target"
+  ],
+  "properties": {
+    "kind": {
+      "type": "string",
+      "enum": [
+        "task",
+        "thread",
+        "message",
+        "finding",
+        "channel",
+        "url"
+      ]
+    },
+    "target": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Resource ID, channel path, or absolute HTTP(S) URL without embedded credentials. Maximum 2048 UTF-8 bytes."
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

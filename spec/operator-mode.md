@@ -264,11 +264,16 @@ it SHOULD hide or disable an action that `GET …/permissions?channel=`
 | A11 | Create a task | `POST …/tasks` | `read`+`post`+`task_manage` (L1) | `Idempotency-Key` | Yes |
 | A12 | Request changes on a gate | `POST …/threads/{id}/messages`, then `PATCH …/messages/{root}/labels` | `read`+`post`; `read`+`label` | `Idempotency-Key`; `expect` per op | Yes |
 | A13 | Set or clear the gate flag | `PATCH …/tasks/{id}` with only `direct_action_required` | manager, direct credential (DLG-090) | `If-Match` | Yes |
+| A14 | Save a finding | `POST …/knowledge` | `read` and `post` in its channel, plus `read` on every board reference | `Idempotency-Key` | No |
+| A15 | Add references to a finding | `POST …/knowledge/{thread_id}/links` | `read` and `post` in its channel, plus `read` on every board reference | `Idempotency-Key` | No |
 | R1 | Read session identity | `GET /v1/me` | any valid credential | — | — |
 | R2 | Logout (revoke own) | `DELETE /v1/credentials/{own id}` | own credential | — | No (the button says it revokes) |
 
 Plus every read of the read-only viewer (`GET` routes, snapshot
-sessions).
+sessions). A server advertising `yak.knowledge` supports searches through
+`GET …/knowledge` and discussions through `GET …/knowledge/{thread_id}`.
+The viewer offers A14 and A15 only on such a server and with posting access.
+Corrections use the existing reply action A2.
 
 - **OPR-301** An operator client MUST NOT send any request that is not in
   the table above or in the read-only viewer's read set. Its `api()`

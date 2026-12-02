@@ -1,0 +1,19 @@
+.live-change-status {
+  color: var(--yak-muted);
+  font-size: .875rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+[data-yak-recent] {
+  --yak-change-color: var(--yak-accent);
+  --yak-change-tint: color-mix(in srgb, var(--yak-change-color) 22%, var(--yak-panel));
+}
+[data-yak-recent="good"] { --yak-change-color: var(--yak-good); }
+[data-yak-recent="warn"] { --yak-change-color: var(--yak-warn); }
+[data-yak-recent="danger"] { --yak-change-color: var(--yak-danger); }
+
+@media (prefers-reduced-motion: reduce) {
+  /* The still cue also applies to selected rows and sticky status bars. */
+  [data-yak-recent] { background-color: var(--yak-change-tint) !important; }
+}

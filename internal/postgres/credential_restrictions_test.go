@@ -12,7 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func TestCredentialRestrictionsUpgrade(t *testing.T) {
+func migrationFixture(t *testing.T, version int) (*pgx.Conn, string) {
+	t.Helper()
 	raw := os.Getenv("YAK_TEST_DATABASE_URL")
 	if raw == "" {
 		t.Skip("set YAK_TEST_DATABASE_URL")
@@ -22,13 +23,13 @@ func TestCredentialRestrictionsUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer root.Close(ctx)
-	schema := fmt.Sprintf("cred_upgrade_%d", time.Now().UnixNano())
+	t.Cleanup(func() { root.Close(ctx) })
+	schema := fmt.Sprintf("yak_upgrade_v%d_%d", version, time.Now().UnixNano())
 	quoted := pgx.Identifier{schema}.Sanitize()
 	if _, err := root.Exec(ctx, "CREATE SCHEMA "+quoted); err != nil {
 		t.Fatal(err)
 	}
-	defer root.Exec(ctx, "DROP SCHEMA "+quoted+" CASCADE")
+	t.Cleanup(func() { root.Exec(ctx, "DROP SCHEMA "+quoted+" CASCADE") })
 	u, err := url.Parse(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -41,7 +42,7 @@ func TestCredentialRestrictionsUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close(ctx)
+	t.Cleanup(func() { conn.Close(ctx) })
 	if _, err := conn.Exec(ctx, `CREATE TABLE schema_migrations(version int PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +52,7 @@ func TestCredentialRestrictionsUpgrade(t *testing.T) {
 	}
 	// Reproduce the applied schema without editing its migration files.
 	for _, m := range ms {
-		if m.Version > 3 {
+		if m.Version > version {
 			break
 		}
 		if _, err := conn.Exec(ctx, m.SQL); err != nil {
@@ -61,6 +62,12 @@ func TestCredentialRestrictionsUpgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	return conn, dbURL
+}
+
+func TestCredentialRestrictionsUpgrade(t *testing.T) {
+	conn, dbURL := migrationFixture(t, 3)
+	ctx := t.Context()
 	hash := sha256.Sum256([]byte("fixture-secret"))
 	if _, err := conn.Exec(ctx, `INSERT INTO actors(id,kind,handle,display_name) VALUES('act_legacy','human','legacy','Legacy')`); err != nil {
 		t.Fatal(err)
@@ -70,7 +77,7 @@ func TestCredentialRestrictionsUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	applied, err := Migrate(ctx, dbURL)
-	if err != nil || len(applied) != len(ms)-3 || applied[0] != "0004_credential_restrictions.sql" {
+	if err != nil || len(applied) != RequiredVersion()-3 || applied[0] != "0004_credential_restrictions.sql" {
 		t.Fatalf("upgrade = %v, %v", applied, err)
 	}
 	var manage, delegate bool

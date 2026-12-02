@@ -51,30 +51,31 @@ export function createAgentActivity(store, href, status, disclosure) {
   const waiting = tasks.filter((t) => ['waiting', 'blocked'].includes(t.state))
     .sort((a, b) => a.state_changed_at.localeCompare(b.state_changed_at));
   const noClaim = [...store.S.actors.values()].filter((a) => a.kind === 'agent' && !groups.has(a.id));
-  const link = (task, text) => h('a', { href: href({ board: task.board_id, ch: task.channel_path, t: task.thread_id }) }, text);
+  const link = (task, text, related = false) => h('a', { href: href({ board: task.board_id, ch: task.channel_path, t: task.thread_id }),
+    'data-live-task': related && task.id }, text);
   const duration = (since, prefix, suffix = '') => h('time', { 'data-since': since, 'data-prefix': prefix, 'data-suffix': suffix,
     datetime: since, title: `${since} (UTC)` });
   const counts = h('span', { class: 'a-counts' });
   const freshness = h('p', { class: 'a-freshness', role: 'status' });
   const workingRows = [...groups].map(([id, held]) => {
-    const rows = held.map((t) => h('li', { 'data-activity-task': t.id, 'data-expires': t.current_claim.expires_at },
+    const rows = held.map((t) => h('li', { 'data-activity-task': t.id, 'data-live-task': t.id, 'data-expires': t.current_claim.expires_at },
       link(t, `${store.num(t.id)} ${t.title}`), duration(t.current_claim.acquired_at, 'Claim held for '), h('span', { class: 'a-unconfirmed' })));
     return h('div', { class: 'a-agent' }, h('b', {}, store.handle(id)), h('ul', {}, rows));
   });
   const waitingRows = waiting.map((t) => {
     const reasons = waitingReasons(store, t).map((r) => r.task
-      ? link(r.task, `${r.text}${r.number ? ` · ${r.number} ${r.task.title}` : ''}`)
+      ? link(r.task, `${r.text}${r.number ? ` · ${r.number} ${r.task.title}` : ''}`, r.task.id !== t.id)
       : h('span', {}, `${r.text}${r.number ? ` · ${r.number}` : ''}`));
-    return h('li', { 'data-activity-task': t.id }, link(t, `${store.num(t.id)} ${t.title}`),
+    return h('li', { 'data-activity-task': t.id, 'data-live-task': t.id }, link(t, `${store.num(t.id)} ${t.title}`),
       h('span', { class: 'a-assignee' }, t.assignee_actor_id ? `Assigned to @${store.handle(t.assignee_actor_id)}` : 'Unassigned'),
       duration(t.state_changed_at, '', ` in ${t.state} state`), h('div', { class: 'a-reasons' }, reasons));
   });
   const root = h('section', { class: 't-agent-activity', 'aria-label': 'Task ownership', tabindex: '0' },
     h('header', { class: 'a-heading' }, h('b', {}, 'Board-wide task ownership'), counts,
       disclosure ? h('button', { class: 'a-toggle', 'data-control': 'ownership', type: 'button',
-        'aria-controls': 'chat-ownership-details', 'aria-expanded': String(disclosure.open), onclick: disclosure.toggle },
+        'aria-controls': disclosure.id, 'aria-expanded': String(disclosure.open), onclick: disclosure.toggle },
         disclosure.open ? 'Hide details' : 'Show details') : null),
-    h('div', { id: disclosure ? 'chat-ownership-details' : null }, freshness,
+    h('div', { id: disclosure?.id, hidden: disclosure && !disclosure.open }, freshness,
       h('p', { class: 't-mute' }, 'Worker activity unavailable. A claim does not confirm worker activity.'),
       h('div', { class: 'a-columns' },
         h('section', {}, h('h2', {}, 'Claimed tasks'), workingRows,

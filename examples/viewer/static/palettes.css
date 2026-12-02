@@ -1,0 +1,201 @@
+/*
+ * Shared Yak web palettes. Accent and status shades are adapted for text contrast.
+ * GitHub Light: https://github.com/primer/primitives — Copyright (c) 2018 GitHub Inc.
+ * Nord: https://github.com/nordtheme/nord — Copyright (c) 2016-present Sven Greb <development@svengreb.de> (https://www.svengreb.de)
+ * Catppuccin Latte and Mocha: https://github.com/catppuccin/palette — Copyright (c) 2021 Catppuccin
+ *
+ * MIT License
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+:root,
+:root[data-palette="github-light"] {
+  color-scheme: light;
+  --yak-bg: #f6f8fa;
+  --yak-panel: #ffffff;
+  --yak-raised: #ffffff;
+  --yak-side: #f0f3f6;
+  --yak-text: #1f2328;
+  --yak-muted: #505b66;
+  --yak-border: #d1d9e0;
+  --yak-control-border: #707c87;
+  --yak-accent: #0759ae;
+  --yak-accent-bg: #e5effb;
+  --yak-on-accent: #ffffff;
+  --yak-link: #0759ae;
+  --yak-focus: #0969da;
+  --yak-good: #116329;
+  --yak-warn: #784900;
+  --yak-danger: #a40e26;
+  --yak-info: #0550ae;
+  --yak-good-bg: #e6f5e9;
+  --yak-warn-bg: #fff1cf;
+  --yak-danger-bg: #ffebe9;
+  --yak-info-bg: #e4f0ff;
+}
+
+:root[data-palette="nord"] {
+  color-scheme: dark;
+  --yak-bg: #2e3440;
+  --yak-panel: #343b49;
+  --yak-raised: #3b4252;
+  --yak-side: #292f3a;
+  --yak-text: #eceff4;
+  --yak-muted: #c0cad8;
+  --yak-border: #525d71;
+  --yak-control-border: #8793a7;
+  --yak-accent: #88c0d0;
+  --yak-accent-bg: #354653;
+  --yak-on-accent: #232934;
+  --yak-link: #8fbcdb;
+  --yak-focus: #88c0d0;
+  --yak-good: #a3be8c;
+  --yak-warn: #ebcb8b;
+  --yak-danger: #f3a4ac;
+  --yak-info: #88c0d0;
+  --yak-good-bg: #353f3b;
+  --yak-warn-bg: #434137;
+  --yak-danger-bg: #453a45;
+  --yak-info-bg: #34444e;
+}
+
+:root[data-palette="latte"] {
+  color-scheme: light;
+  --yak-bg: #eff1f5;
+  --yak-panel: #f7f7fb;
+  --yak-raised: #ffffff;
+  --yak-side: #e6e9ef;
+  --yak-text: #4c4f69;
+  --yak-muted: #5c5f77;
+  --yak-border: #bcc0cc;
+  --yak-control-border: #787c90;
+  --yak-accent: #7230c9;
+  --yak-accent-bg: #e6dbfa;
+  --yak-on-accent: #ffffff;
+  --yak-link: #154cb7;
+  --yak-focus: #7230c9;
+  --yak-good: #306822;
+  --yak-warn: #775119;
+  --yak-danger: #a70d36;
+  --yak-info: #164cae;
+  --yak-good-bg: #e2f1df;
+  --yak-warn-bg: #f9eccf;
+  --yak-danger-bg: #f9e2e9;
+  --yak-info-bg: #e2eafc;
+}
+
+:root[data-palette="mocha"] {
+  color-scheme: dark;
+  --yak-bg: #1e1e2e;
+  --yak-panel: #262637;
+  --yak-raised: #313244;
+  --yak-side: #181825;
+  --yak-text: #cdd6f4;
+  --yak-muted: #a6adc8;
+  --yak-border: #45475a;
+  --yak-control-border: #83879e;
+  --yak-accent: #cba6f7;
+  --yak-accent-bg: #383045;
+  --yak-on-accent: #1e1e2e;
+  --yak-link: #89b4fa;
+  --yak-focus: #cba6f7;
+  --yak-good: #a6e3a1;
+  --yak-warn: #f9e2af;
+  --yak-danger: #f38ba8;
+  --yak-info: #89b4fa;
+  --yak-good-bg: #293a34;
+  --yak-warn-bg: #3c3630;
+  --yak-danger-bg: #422c3c;
+  --yak-info-bg: #2d354c;
+}
+
+:root[data-palette="yak-light"] {
+  color-scheme: light;
+  --yak-bg: #f3f6f2;
+  --yak-panel: #ffffff;
+  --yak-raised: #fbfcf8;
+  --yak-side: #eaf0e9;
+  --yak-text: #1b2c21;
+  --yak-muted: #4e6255;
+  --yak-border: #ced8cd;
+  --yak-control-border: #738476;
+  --yak-accent: #215638;
+  --yak-accent-bg: #dceadd;
+  --yak-on-accent: #ffffff;
+  --yak-link: #215638;
+  --yak-focus: #2a7049;
+  --yak-good: #185b37;
+  --yak-warn: #745017;
+  --yak-danger: #9e3434;
+  --yak-info: #26577a;
+  --yak-good-bg: #e2f0e4;
+  --yak-warn-bg: #f9edd6;
+  --yak-danger-bg: #f8e6e5;
+  --yak-info-bg: #e2eff7;
+}
+
+:root[data-palette="yak-dark"] {
+  color-scheme: dark;
+  --yak-bg: #111715;
+  --yak-panel: #19211e;
+  --yak-raised: #25302b;
+  --yak-side: #151d19;
+  --yak-text: #e9efe7;
+  --yak-muted: #aab8af;
+  --yak-border: #435249;
+  --yak-control-border: #7f9084;
+  --yak-accent: #a4dcb1;
+  --yak-accent-bg: #2b3f32;
+  --yak-on-accent: #18241c;
+  --yak-link: #a4dcb1;
+  --yak-focus: #a4dcb1;
+  --yak-good: #8cd7a4;
+  --yak-warn: #e3bb74;
+  --yak-danger: #f49488;
+  --yak-info: #9bc7e5;
+  --yak-good-bg: #24372b;
+  --yak-warn-bg: #383229;
+  --yak-danger-bg: #3e2b29;
+  --yak-info-bg: #23353e;
+}
+
+:root[data-palette="violet-black"] {
+  color-scheme: dark;
+  --yak-bg: #0b090e;
+  --yak-panel: #151118;
+  --yak-raised: #221a29;
+  --yak-side: #100d13;
+  --yak-text: #f5effa;
+  --yak-muted: #bdaec9;
+  --yak-border: #45394e;
+  --yak-control-border: #8d7999;
+  --yak-accent: #bb86ff;
+  --yak-accent-bg: #352045;
+  --yak-on-accent: #190b25;
+  --yak-link: #d2abff;
+  --yak-focus: #d6a3ff;
+  --yak-good: #8cdead;
+  --yak-warn: #f1c57d;
+  --yak-danger: #ff9baa;
+  --yak-info: #a7beff;
+  --yak-good-bg: #182d23;
+  --yak-warn-bg: #33291b;
+  --yak-danger-bg: #381e29;
+  --yak-info-bg: #20263d;
+}

@@ -15,12 +15,17 @@ func TestTaskGateFlags(t *testing.T) {
 		want bool
 	}{
 		{[]string{"create", "work", "--title", "gate", "--text", "review", "--direct-action-required"}, true},
+		{[]string{"create", "work", "Review the change\nRun the smoke test.", "--direct-action-required"}, true},
 		{[]string{"convert", "thr_old", "--direct-action-required=false"}, false},
 		{[]string{"edit", "task_old", "--if-revision", "1", "--direct-action-required=false"}, false},
 	} {
 		t.Run(tc.args[0], func(t *testing.T) {
 			var body map[string]any
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/server" {
+					writeJSON(w, 200, map[string]any{"limits": map[string]int{"max_title_bytes": 300}})
+					return
+				}
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Error(err)
 				}
@@ -43,6 +48,16 @@ func TestTaskGateFlags(t *testing.T) {
 			}
 			if body["direct_action_required"] != tc.want {
 				t.Fatalf("body=%v", body)
+			}
+			if tc.args[0] == "create" {
+				thread := body["thread"].(map[string]any)
+				title, text := "gate", "review"
+				if tc.args[2] != "--title" {
+					title, text = "Review the change", tc.args[2]
+				}
+				if thread["title"] != title || thread["text"] != text {
+					t.Fatalf("wrong title or brief: %v", thread)
+				}
 			}
 		})
 	}

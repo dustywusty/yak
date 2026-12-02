@@ -496,6 +496,47 @@ export function operatorFixture() {
     };
   };
 
+  // Project direct sends through the event stream and replay the original receipt on retry.
+  T.enableChatPosts = () => {
+    const base = window.fetch, receipts = new Map();
+    const threads = new Map([[thread.id, thread]]), messages = new Map([[root.id, root]]);
+    thread.message_count = 1;
+    window.fetch = async (url, opts = {}) => {
+      const path = new URL(url, location.href).pathname;
+      const match = /^\/v1\/boards\/brd_test\/threads(?:\/([^/]+)(\/messages)?)?$/.exec(path);
+      if (!match) return base(url, opts);
+      const target = threads.get(match[1]);
+      if ((opts.method || 'GET') === 'GET') {
+        if (!match[1]) return json({threads:[...threads.values()], next_page_token:null});
+        if (!target) return json({code:'not_found'}, 404);
+        if (match[2]) return json({messages:[...messages.values()].filter(m => m.thread_id === target.id), next_page_token:null});
+        return json({thread:target, root_message:messages.get(target.root_message_id)});
+      }
+      if (opts.method !== 'POST' || (match[1] && !match[2])) return base(url, opts);
+      const body = JSON.parse(opts.body), key = opts.headers['Idempotency-Key'];
+      T.writes.push({method:opts.method, path, body, headers:opts.headers});
+      if (match[2] && !target) return json({code:'not_found'}, 404);
+      if (!key) return json({code:'precondition_required'}, 428);
+      const saved = receipts.get(key);
+      if (saved) return saved.path === path && saved.body === opts.body ? json(saved.result, 201) : json({code:'idempotency_conflict'}, 409);
+      const id = receipts.size + 1;
+      const destination = target || {...thread, id:'chat-' + id, title:body.title, channel_path:body.channel,
+        task_id:null, labels:{}, root_message_id:'post-' + id, message_count:0};
+      const message = {...root, id:'post-' + id, thread_id:destination.id, channel_path:destination.channel_path, labels:{},
+        created_at:iso(), mentions:body.mentions, text:body.text, is_root:!target, seq:++destination.message_count};
+      destination.updated_at = message.created_at;
+      threads.set(destination.id, destination);
+      messages.set(message.id, message);
+      const result = target ? message : {thread:destination, root_message:message};
+      receipts.set(key, {path, body:opts.body, result:structuredClone(result)});
+      const type = target ? 'message.created' : 'thread.created';
+      const payload = target ? {message, thread_title:target.title, task_id:target.task_id} : {thread:destination, message};
+      T.events.push({id:'chat-event-' + id, type, board_id:B, thread_id:destination.id, channel_path:destination.channel_path,
+        actor_id:'a', credential_id:'cred_test', recorded_at:message.created_at, payload:structuredClone(payload)});
+      return json(result, 201);
+    };
+  };
+
 }
 
 // OP17-036: recorded order determines the current blocked generation.

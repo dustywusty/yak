@@ -5,21 +5,23 @@
 package domain
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/dustywusty/yak/internal/authz"
 	"github.com/dustywusty/yak/internal/events"
 	"github.com/dustywusty/yak/internal/ids"
+	"github.com/dustywusty/yak/internal/sqlstore"
+	"github.com/dustywusty/yak/internal/storage"
 )
 
 // Error is a protocol error rendered as application/problem+json.
@@ -102,19 +104,26 @@ func DefaultConfig() Config {
 
 // Service is the domain layer. It is safe for concurrent use.
 type Service struct {
-	DB  *pgxpool.Pool
-	Cfg Config
-	Hub *Hub
-	Now func() time.Time
+	DB      sqlstore.Pool
+	Storage storage.Database
+	Cfg     Config
+	Hub     *Hub
+	Now     func() time.Time
 	// ClaimKeys encrypts claim-proof replay material (ADR-0004 §3). Nil
 	// means claim_proof_replay is false and no ciphertext is stored.
-	ClaimKeys *ClaimKeyring
+	ClaimKeys      *ClaimKeyring
+	localHomeBoard atomic.Pointer[string] // set by embedded workspace startup
 }
 
-func New(db *pgxpool.Pool, cfg Config) *Service {
-	return &Service{DB: db, Cfg: cfg, Hub: NewHub(), // Microsecond precision matches Postgres timestamptz, so a
-		// timestamp in an event payload equals the same value read back.
-		Now: func() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }}
+func New(db sqlstore.Pool, cfg Config) *Service {
+	return &Service{
+		DB:      db,
+		Storage: sqlstore.Database{Pool: db},
+		Cfg:     cfg,
+		Hub:     NewHub(),
+		// Match the precision of stored timestamps and event payloads.
+		Now: func() time.Time { return time.Now().UTC().Truncate(time.Microsecond) },
+	}
 }
 
 // Principal is the authenticated caller: the effective actor and the
@@ -128,8 +137,10 @@ type Principal struct {
 	CredentialID         string
 	Scopes               []string
 	BoardIDs             []string // nil = no board restriction
+	ChannelPath          string   // exact credential ceiling; empty is unrestricted
 	ExpiresAt            time.Time
 	RunID                string
+	directoryHome        string // live home-board grant ceiling on exchanged project credentials
 	// System marks server housekeeping (the claim-expiry sweeper). It holds
 	// no grants; its board transactions skip the visibility check.
 	System bool
@@ -148,15 +159,7 @@ func (p *Principal) boardInScope(boardID string) bool {
 }
 
 // Board is the locked board state inside a mutation.
-type Board struct {
-	ID             string
-	Name           string
-	OwnerActorID   string
-	Revision       int64
-	PolicyRevision int64
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-}
+type Board = storage.Board
 
 // PendingEvent is appended inside a board transaction.
 type PendingEvent struct {
@@ -173,7 +176,7 @@ type PendingEvent struct {
 
 // btx is one board mutation transaction.
 type btx struct {
-	pgx.Tx
+	sqlstore.Tx
 	ctx    context.Context
 	s      *Service
 	p      *Principal
@@ -197,24 +200,13 @@ func (b *btx) emit(ev PendingEvent) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	var chID, thID, runID, credID *string
-	if b.p.CredentialID != "" {
-		credID = &b.p.CredentialID
-	}
-	if ev.ChannelID != "" {
-		chID = &ev.ChannelID
-	}
-	if ev.ThreadID != "" {
-		thID = &ev.ThreadID
-	}
-	if b.p.RunID != "" {
-		runID = &b.p.RunID
-	}
-	_, err = b.Exec(b.ctx, `INSERT INTO events(board_id, position, id, type, actor_id, credential_id, run_id,
-		channel_id, thread_id, resource_type, resource_id, resource_revision, payload, facets, recorded_at, effective_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
-		b.board.ID, b.head, ids.New("evt"), ev.Type, b.p.ActorID, credID, runID,
-		chID, thID, ev.ResourceType, ev.ResourceID, ev.Revision, payload, facets, b.now, ev.EffectiveAt)
+	err = b.AppendEvent(b.ctx, storage.Event{
+		BoardID: b.board.ID, Position: b.head, ID: ids.New("evt"), Type: ev.Type,
+		ActorID: b.p.ActorID, CredentialID: b.p.CredentialID, RunID: b.p.RunID,
+		ChannelID: ev.ChannelID, ThreadID: ev.ThreadID, ResourceType: ev.ResourceType,
+		ResourceID: ev.ResourceID, Revision: ev.Revision, Payload: payload, Facets: facets,
+		RecordedAt: b.now, EffectiveAt: ev.EffectiveAt,
+	})
 	return b.head, err
 }
 
@@ -232,7 +224,7 @@ func writeAudit(ctx context.Context, tx pgx.Tx, now time.Time, boardID *string, 
 		r = &reason
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO audit_events(id, board_id, actor_id, credential_id, action, target_type, target_id, reason, metadata, recorded_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, ids.New("aud"), boardID, p.ActorID, p.CredentialID, action, targetType, targetID, r, mb, now)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, ids.New("aud"), boardID, p.ActorID, p.CredentialID, action, targetType, targetID, r, json.RawMessage(mb), now)
 	return err
 }
 
@@ -251,10 +243,8 @@ func (i *Idem) fingerprint() []byte {
 	return h[:]
 }
 
-func (i *Idem) lockKey(actorID string) int64 {
-	h := fnv.New64a()
-	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00%s", actorID, i.Namespace, i.Method, i.Path, i.Key)
-	return int64(h.Sum64())
+func (i *Idem) receiptKey(actorID string) storage.ReceiptKey {
+	return storage.ReceiptKey{ActorID: actorID, Namespace: i.Namespace, Method: i.Method, Path: i.Path, Key: i.Key}
 }
 
 // Result identifies the committed resource of a mutation. On idempotent
@@ -268,68 +258,50 @@ type Result struct {
 	Body         any // set on first execution; nil on replay
 }
 
-// checkReceipt takes the idempotency advisory lock for the remainder of tx and
-// returns a replay Result if a matching receipt exists.
-func (s *Service) checkReceipt(ctx context.Context, tx pgx.Tx, p *Principal, idem *Idem) (*Result, error) {
+// checkReceipt reserves the key until commit and compares the normalized request.
+func (s *Service) checkReceipt(ctx context.Context, tx storage.Writer, p *Principal, idem *Idem) (*Result, error) {
 	if idem == nil {
 		return nil, nil
 	}
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, idem.lockKey(p.ActorID)); err != nil {
+	r, err := tx.ReserveReceipt(ctx, idem.receiptKey(p.ActorID))
+	if err != nil || r == nil {
 		return nil, err
 	}
-	var fp []byte
-	var r Result
-	err := tx.QueryRow(ctx, `SELECT fingerprint, status, resource_type, resource_id FROM idempotency_receipts
-		WHERE actor_id=$1 AND namespace=$2 AND method=$3 AND path=$4 AND key=$5 AND expires_at > now()`,
-		p.ActorID, idem.Namespace, idem.Method, idem.Path, idem.Key).Scan(&fp, &r.Status, &r.ResourceType, &r.ResourceID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if string(fp) != string(idem.fingerprint()) {
+	if !bytes.Equal(r.Fingerprint, idem.fingerprint()) {
 		return nil, E(409, "idempotency_conflict", "Idempotency-Key was already used with different request content")
 	}
-	r.Replayed = true
-	return &r, nil
+	return &Result{Status: r.Status, ResourceType: r.ResourceType, ResourceID: r.ResourceID, Replayed: true}, nil
 }
 
-func (s *Service) storeReceipt(ctx context.Context, tx pgx.Tx, p *Principal, idem *Idem, r *Result, now time.Time) error {
+func (s *Service) storeReceipt(ctx context.Context, tx storage.Writer, p *Principal, idem *Idem, r *Result, now time.Time) error {
 	if idem == nil {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO idempotency_receipts(actor_id, namespace, method, path, key, fingerprint, status, resource_type, resource_id, created_at, expires_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-		ON CONFLICT (actor_id, namespace, method, path, key) DO UPDATE SET fingerprint=EXCLUDED.fingerprint,
-		  status=EXCLUDED.status, resource_type=EXCLUDED.resource_type, resource_id=EXCLUDED.resource_id,
-		  created_at=EXCLUDED.created_at, expires_at=EXCLUDED.expires_at`,
-		p.ActorID, idem.Namespace, idem.Method, idem.Path, idem.Key, idem.fingerprint(), r.Status, r.ResourceType, r.ResourceID,
-		now, now.Add(s.Cfg.IdempotencyRetention))
-	return err
+	return tx.SaveReceipt(ctx, idem.receiptKey(p.ActorID), storage.Receipt{
+		Fingerprint: idem.fingerprint(), Status: r.Status, ResourceType: r.ResourceType, ResourceID: r.ResourceID,
+		CreatedAt: now, ExpiresAt: now.Add(s.Cfg.IdempotencyRetention),
+	})
 }
 
 // boardMutation runs fn inside a board transaction. Lock order: idempotency
 // advisory lock, then the board_heads row, then resource rows.
 func (s *Service) boardMutation(ctx context.Context, p *Principal, boardID string, idem *Idem, fn func(b *btx) (*Result, error)) (*Result, error) {
 	var out *Result
-	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+	var advanced bool
+	err := pgx.BeginFunc(ctx, s.DB, func(native pgx.Tx) error {
+		tx := sqlstore.Tx{Tx: native}
 		if r, err := s.checkReceipt(ctx, tx, p, idem); err != nil || r != nil {
 			out = r
 			return err
 		}
-		b := &btx{Tx: tx, ctx: ctx, s: s, p: p}
-		var head int64
-		err := tx.QueryRow(ctx, `SELECT h.head_position, b.id, b.name, b.owner_actor_id, b.revision, b.policy_revision, b.created_at, b.updated_at
-			FROM board_heads h JOIN boards b ON b.id=h.board_id WHERE h.board_id=$1 FOR UPDATE OF h`, boardID).
-			Scan(&head, &b.board.ID, &b.board.Name, &b.board.OwnerActorID, &b.board.Revision, &b.board.PolicyRevision, &b.board.CreatedAt, &b.board.UpdatedAt)
-		if errors.Is(err, pgx.ErrNoRows) {
+		board, head, err := tx.LockBoard(ctx, boardID)
+		if errors.Is(err, storage.ErrBoardNotFound) {
 			return NotFound("board")
 		}
 		if err != nil {
 			return err
 		}
-		b.head = head
+		b := &btx{Tx: tx, ctx: ctx, s: s, p: p, board: board, head: head}
 		// Authoritative time is sampled after acquiring the board lock.
 		b.now = s.Now()
 		pol, chans, err := s.loadPolicy(ctx, tx, p, &b.board)
@@ -345,10 +317,8 @@ func (s *Service) boardMutation(ctx context.Context, p *Principal, boardID strin
 			return err
 		}
 		if b.head != head {
-			if _, err := tx.Exec(ctx, `UPDATE board_heads SET head_position=$2 WHERE board_id=$1`, boardID, b.head); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `SELECT pg_notify('yak_events', $1)`, boardID); err != nil {
+			advanced = true
+			if err := tx.PublishHead(ctx, boardID, b.head); err != nil {
 				return err
 			}
 		}
@@ -365,13 +335,17 @@ func (s *Service) boardMutation(ctx context.Context, p *Principal, boardID strin
 		}
 		return nil, err
 	}
+	if advanced {
+		s.Hub.Notify(boardID)
+	}
 	return out, nil
 }
 
 // serverMutation runs fn in a transaction for server-namespace operations.
 func (s *Service) serverMutation(ctx context.Context, p *Principal, idem *Idem, fn func(tx pgx.Tx, now time.Time) (*Result, error)) (*Result, error) {
 	var out *Result
-	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, s.DB, func(native pgx.Tx) error {
+		tx := sqlstore.Tx{Tx: native}
 		if r, err := s.checkReceipt(ctx, tx, p, idem); err != nil || r != nil {
 			out = r
 			return err
@@ -415,7 +389,22 @@ type channelRow struct {
 // loadPolicy evaluates the caller's policy for a board and returns every
 // channel on the board keyed by path.
 func (s *Service) loadPolicy(ctx context.Context, q querier, p *Principal, board *Board) (*authz.Policy, map[string]channelRow, error) {
-	pol := &authz.Policy{IsOwner: board.OwnerActorID == p.ActorID, Scopes: p.Scopes, BoardInScope: p.boardInScope(board.ID)}
+	pol := &authz.Policy{IsOwner: board.OwnerActorID == p.ActorID, Scopes: p.Scopes, BoardInScope: p.boardInScope(board.ID), ChannelPath: p.ChannelPath}
+	if p.directoryHome != "" {
+		// The project credential's scopes never grow. Its existing authority
+		// also depends on the agent's live access at the home channel.
+		home := *p
+		home.BoardIDs, home.directoryHome = []string{p.directoryHome}, ""
+		policy, _, err := s.loadPolicy(ctx, q, &home, &Board{ID: p.directoryHome})
+		if err != nil {
+			return nil, nil, err
+		}
+		if !policy.Has("general", authz.Read) {
+			pol.BoardInScope = false
+		} else if !policy.Has("general", authz.Post) {
+			pol.Scopes = []string{authz.Read}
+		}
+	}
 	rows, err := q.Query(ctx, `SELECT id, pattern, capabilities, effect FROM grants
 		WHERE board_id=$1 AND revoked_at IS NULL AND (subject_type='any_actor' OR subject_actor_id=$2)`, board.ID, p.ActorID)
 	if err != nil {

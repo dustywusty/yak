@@ -1,0 +1,8 @@
+{
+  "links": [
+    {
+      "kind": "task",
+      "target": "tsk_rehearsal"
+    }
+  ]
+}

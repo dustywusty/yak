@@ -387,7 +387,7 @@ test('OP17-043 production message edit header interpolates the exact parsed revi
  const { readFile } = await import('node:fs/promises');
  const { runInNewContext } = await import('node:vm');
  const source = await readFile(new URL('../static/operator-ui.js', import.meta.url), 'utf8');
- const body = source.slice(source.indexOf('function messageControls('), source.indexOf('\n  function composer('));
+ const body = source.slice(source.indexOf('function messageRights('), source.indexOf('\n  function messageForm('));
  for (const revision of ['5', '9007199254740993', '9223372036854775807']) {
   let save, intent;
   const make = runInNewContext(`${body}\nmessageControls`, { h: () => ({ append() {} }), provenance: () => '', session: { me: { actor: { id: 'a' } }, server: {} }, current: { B: '/v1/boards/b', thread: {} }, rights: () => true, draft: () => ({ dataset: {} }), writeButton: (name, click) => { save = click; return {}; }, field: () => ({}), enc: encodeURIComponent, send: (button, spec) => { intent = spec; } });
@@ -417,7 +417,7 @@ test('OP17-043 production confirmation displays exactly the revision sent', asyn
   const view = Object.freeze({ B: '/v1/boards/b', generation: 7, task, thread: { root_message_id: 'm', labels: { ordinary: 'old' } } });
   let confirmed;
   const reads = [];
-  const context = { sequence: 11, current: view, guards: new WeakMap(), enc: encodeURIComponent,
+  const context = { sequence: 11, current: view, local: false, guards: new WeakMap(), enc: encodeURIComponent,
    button: () => ({ dataset: {} }), manager: () => true, actor: () => '@synthetic',
    session: { generation: 7, active: true, ending: false, pending: new Set(), me: { actor: { id: 'a' } } },
    read: async (method, path) => {
