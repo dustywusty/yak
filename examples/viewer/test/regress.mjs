@@ -708,6 +708,88 @@ async function checkTaskMap(until) {
   check('Empty map has no tasks from the previous board', await ev("document.querySelector('.map-empty h2')?.textContent === 'No tasks yet' && !document.querySelector('.map-tree')"));
 }
 
+// Search and filters on every list: live typing, URL state, reload, focus, "/" and Escape.
+async function checkSearch(until) {
+  const type = async (selector, text) => { await ev(`document.querySelector(${JSON.stringify(selector)}).focus()`); await cmd('Input.insertText', { text }); };
+  const key = async (key, code, text = '') => {
+    await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key === '/' ? 'Slash' : key, text, windowsVirtualKeyCode: code });
+    await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key, windowsVirtualKeyCode: code });
+  };
+
+  // Task map
+  await cmd('Page.navigate', { url: ORIGIN + '/index.html?search-map#/map?b=brd_test' });
+  await until("document.querySelectorAll('.map-task').length === 6");
+  const box = "document.querySelector('.map-controls input[type=search]')";
+  await ev(`document.activeElement?.blur()`);
+  await key('/', 191, '/');
+  check('Slash focuses the Task map search', await ev(`document.activeElement === ${box}`));
+  await cmd('Input.insertText', { text: 'bot-a' });
+  await until("document.querySelectorAll('.map-task').length === 3");
+  check('Task map search matches an actor handle and names the count', await ev(`
+    document.querySelector('.map-count').textContent === '3 of 6 tasks' && location.hash.includes('q=bot-a') &&
+    !!document.querySelector('.map-bar button:not([hidden])')`));
+  await ev(`const s = document.querySelector('.map-controls select'); s.value = 'claimed'; s.dispatchEvent(new Event('change')); 1`);
+  await until("document.querySelectorAll('.map-task').length === 2");
+  check('Task map state filter combines with search in the URL', await ev("location.hash.includes('state=claimed') && location.hash.includes('q=bot-a')"));
+  await ev(`${box}.focus(); ${box}.setSelectionRange(2, 2); window.__taskEvent('task_second', { title: 'Check bot keyboard access' }); 1`);
+  await until("[...document.querySelectorAll('.map-task a')].some(a => a.textContent === 'Check bot keyboard access')");
+  check('Live update keeps the filter, focus and caret in the Task map search', await ev(`
+    document.activeElement === ${box} && ${box}.selectionStart === 2 && document.querySelectorAll('.map-task').length === 2`));
+  await cmd('Page.reload');
+  await until("document.querySelectorAll('.map-task').length === 2");
+  check('Reload restores Task map search and state filter', await ev(`${box}.value === 'bot-a' && document.querySelector('.map-controls select').value === 'claimed'`));
+  await ev(`const s = document.querySelector('.map-controls select'); s.value = ''; s.dispatchEvent(new Event('change')); ${box}.focus(); 1`);
+  await key('Escape', 27);
+  await until("document.querySelectorAll('.map-task').length === 6");
+  check('Escape clears the Task map search and its URL parameter', await ev(`${box}.value === '' && !location.hash.includes('q=') && document.querySelector('.map-bar button').hidden`));
+  await type('.map-controls input[type=search]', 'no such words');
+  await until("!document.querySelector('.map-task')");
+  check('Task map names an empty filtered result', await ev("document.querySelector('.map-empty h2')?.textContent === 'No tasks match these filters.'"));
+
+  // Lanes
+  await cmd('Page.navigate', { url: ORIGIN + '/index.html?search-lanes#/board?b=brd_test' });
+  await until("document.querySelectorAll('.w-card').length === 6");
+  await type('.w-search', 'publish');
+  await until("document.querySelectorAll('.w-card').length === 1");
+  check('Lanes search filters cards and updates the count and URL', await ev(`
+    document.querySelector('.w-count').textContent === 'Showing 1 of 6 tasks' && location.hash.includes('q=publish') &&
+    document.activeElement === document.querySelector('.w-search')`));
+  await ev("window.__taskEvent('task_work', { title: 'Build the publish bundle' }); 1");
+  await until("document.querySelectorAll('.w-card').length === 2");
+  check('Lanes keeps search focus and caret through a live update', await ev(`
+    document.activeElement === document.querySelector('.w-search') && document.activeElement.selectionStart === 7`));
+
+  // Forum
+  await cmd('Page.navigate', { url: ORIGIN + '/index.html?search-forum#/forum?b=brd_test' });
+  await until("document.querySelectorAll('.f-content [data-thread]').length > 3");
+  await type('.f-search input', 'deploy');
+  await until("document.querySelectorAll('.f-content [data-thread]').length === 1");
+  check('Forum search filters threads, keeps focus and names the count', await ev(`
+    !!document.querySelector('.f-content [data-thread=thr_deploy]') && location.hash.includes('q=deploy') &&
+    document.activeElement === document.querySelector('.f-search input') && document.querySelector('.f-content h2 small').textContent.startsWith('1 of ')`));
+  await cmd('Page.reload');
+  await until("document.querySelectorAll('.f-content [data-thread]').length === 1");
+  check('Reload restores the Forum search', await ev("document.querySelector('.f-search input').value === 'deploy'"));
+  await ev("document.querySelector('.f-clear').click()");
+  await until("document.querySelectorAll('.f-content [data-thread]').length > 3");
+  check('Forum Clear filters removes the search', await ev("!location.hash.includes('q=') && document.querySelector('.f-search input').value === ''"));
+
+  // Chat thread list
+  await cmd('Page.navigate', { url: ORIGIN + '/index.html?search-chat#/b/brd_test' });
+  await until("document.querySelectorAll('.t-scroll [data-thread]').length > 3");
+  await type('.t-search', 'review');
+  await until("document.querySelectorAll('.t-scroll [data-thread]').length === 1");
+  check('Chat thread search filters the list and keeps focus', await ev(`
+    !!document.querySelector('.t-scroll [data-thread=thr_review]') && location.hash.includes('q=review') &&
+    document.activeElement === document.querySelector('.t-search') && document.activeElement.selectionStart === 6`));
+  await ev("window.__taskEvent('task_owner', { title: 'Approve the review draft' }); 1");
+  await sleep(300);
+  check('Chat search keeps focus through a live update', await ev("document.activeElement === document.querySelector('.t-search')"));
+  await cmd('Page.reload');
+  await until("document.querySelectorAll('.t-scroll [data-thread]').length === 1");
+  check('Reload restores the Chat search', await ev("document.querySelector('.t-search').value === 'review'"));
+}
+
 async function checkThreadOwnership(until) {
   const thread = '#/b/brd_test?ch=ops&t=thr_ops&m=thr_ops_m2';
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -1407,9 +1489,9 @@ try {
   await ev(`document.querySelector('[data-task="task_work"] .w-title').focus(); window.__taskEvent('task_second',{updated_at:new Date().toISOString()}); 1`);
   await sleep(700);
   check('Lanes card focus survives live redraw', await ev(`document.activeElement?.closest('[data-task]')?.dataset.task === 'task_work'`));
-  await ev(`document.querySelector('.w-filters input').focus(); document.querySelector('.w-filters input').value='needs'; document.querySelector('.w-filters input').dispatchEvent(new Event('input')); window.__taskEvent('task_owner',{updated_at:new Date().toISOString()}); 1`);
+  await ev(`document.querySelector('.w-filters input[aria-label="Label filter"]').focus(); document.querySelector('.w-filters input[aria-label="Label filter"]').value='needs'; document.querySelector('.w-filters input[aria-label="Label filter"]').dispatchEvent(new Event('input')); window.__taskEvent('task_owner',{updated_at:new Date().toISOString()}); 1`);
   await sleep(700);
-  check('Lanes label filter keeps focus and filters real labels', await ev(`document.activeElement === document.querySelector('.w-filters input') && document.querySelectorAll('.w-card').length === 1 && !!document.querySelector('[data-task="task_owner"]')`));
+  check('Lanes label filter keeps focus and filters real labels', await ev(`document.activeElement === document.querySelector('.w-filters input[aria-label="Label filter"]') && document.querySelectorAll('.w-card').length === 1 && !!document.querySelector('[data-task="task_owner"]')`));
   await ev(`for (const [i, value] of ['ops', 'act_alice'].entries()) {
     const select = document.querySelectorAll('.w-filters select')[i];
     select.value = value;
@@ -1426,11 +1508,11 @@ try {
     await ev(`window.returnFilters.ch === 'ops' && window.returnFilters.agent === 'act_alice' && window.returnFilters.label === 'needs' &&
       document.querySelectorAll('.w-filters select')[0].value === 'ops' &&
       document.querySelectorAll('.w-filters select')[1].value === 'act_alice' &&
-      document.querySelector('.w-filters input').value === 'needs' && document.querySelectorAll('.w-card').length === 1 &&
+      document.querySelector('.w-filters input[aria-label="Label filter"]').value === 'needs' && document.querySelectorAll('.w-card').length === 1 &&
       document.activeElement === document.querySelector('[data-task="task_owner"] .w-title') &&
       window.returnLeft > 0 && document.querySelector('.w-cols').scrollLeft === window.returnLeft`));
   await go('#/board?b=brd_test');
-  await ev(`document.querySelector('.w-filters input').value=''; document.querySelector('.w-filters input').dispatchEvent(new Event('input')); window.__fake.disconnected=true; 1`);
+  await ev(`document.querySelector('.w-filters input[aria-label="Label filter"]').value=''; document.querySelector('.w-filters input[aria-label="Label filter"]').dispatchEvent(new Event('input')); window.__fake.disconnected=true; 1`);
   await sleep(1300);
   check('Lanes disconnect marks last known data', await ev(`document.querySelector('.w-wrap').textContent.includes('Last known')`));
   const boardFrozen = await ev(`document.querySelector('[data-task="task_wait"] time').textContent`);
@@ -1535,6 +1617,7 @@ try {
   await checkThreadOwnership(until);
   await checkChatTaskIdentity(until);
   await checkTaskMap(until);
+  await checkSearch(until);
   await checkKnowledge(until);
   await checkLiveChanges(until);
   await checkAppearance(until);

@@ -361,6 +361,7 @@ func taskCmd() *cobra.Command {
 		f.Subtree, _ = cmd.Flags().GetString("subtree")
 		f.States, _ = cmd.Flags().GetStringArray("state")
 		f.Labels, _ = cmd.Flags().GetStringArray("label")
+		f.Query, _ = cmd.Flags().GetString("query")
 		var err error
 		a, _ := cmd.Flags().GetString("assignee")
 		if f.Assignee, err = actorArg(cmd.Context(), c, "--assignee", a, true); err != nil {
@@ -393,6 +394,7 @@ func taskCmd() *cobra.Command {
 	list.Flags().String("assignee", "", "me, none, or an assignee actor ID")
 	list.Flags().String("owner", "", "me or an owner actor ID")
 	list.Flags().StringArray("label", nil, "root label filter key or key:value (repeatable)")
+	list.Flags().StringP("query", "q", "", "search words; every word must match the title, an ID, channel, state, actor or label")
 
 	edit := boardCmd("edit ID", "Change title, owner or direct action flag (manager, --if-revision)", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string, c *yak.Client, b string) error {
 		rev, err := ifRevision(cmd, true)

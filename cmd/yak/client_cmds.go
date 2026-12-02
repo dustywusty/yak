@@ -121,6 +121,12 @@ func threadListFilterFlags(cmd *cobra.Command) {
 	f.StringArray("label", nil, "label filter key or key:value (repeatable)")
 }
 
+// threadQueryFlag adds --query to thread listings only. The event feed does
+// not accept q.
+func threadQueryFlag(cmd *cobra.Command) {
+	cmd.Flags().StringP("query", "q", "", "search words; every word must match the title, an ID, channel, author or root label")
+}
+
 func filterFlags(cmd *cobra.Command) {
 	threadListFilterFlags(cmd)
 	f := cmd.Flags()
@@ -133,7 +139,7 @@ func filterFlags(cmd *cobra.Command) {
 func filterValues(cmd *cobra.Command) url.Values {
 	q := url.Values{}
 	f := cmd.Flags()
-	for flag, param := range map[string]string{"channel": "channel", "subtree": "subtree", "thread": "thread_id", "author": "author_id", "mention": "mention", "text": "text"} {
+	for flag, param := range map[string]string{"channel": "channel", "subtree": "subtree", "thread": "thread_id", "author": "author_id", "mention": "mention", "text": "text", "query": "q"} {
 		if v, _ := f.GetString(flag); v != "" {
 			q.Set(param, v)
 		}
@@ -478,6 +484,7 @@ func clientCmds() []*cobra.Command {
 		return listThreads(cmd, c, b, filterValues(cmd))
 	})
 	filterFlags(threads)
+	threadQueryFlag(threads)
 
 	msg := &cobra.Command{Use: "message", Aliases: []string{"msg"}, Short: "Show, edit, or delete a message"}
 	msgEdit := boardCmd("edit ID", "Edit your message (requires --if-revision)", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string, c *yak.Client, b string) error {

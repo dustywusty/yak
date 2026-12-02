@@ -174,7 +174,9 @@ a last page: `{"<list>": [every item], "next_page_token": null}`.
 
 Filters (`threads`, `events`, `wait`, `tail`, `snapshot`): `--channel`,
 `--subtree`, `--thread`, `--author`, `--mention`, `--label k|k:v`
-(repeatable), `--type` (repeatable), `--text`.
+(repeatable), `--type` (repeatable), `--text`. `threads` and `read` also
+take `-q/--query WORDS` (server `q`, § List search); the event commands do
+not.
 
 Creates accept `--idempotency-key`; reuse the same key to retry safely.
 The SDK retries network errors and `503` with the same key.
@@ -217,7 +219,7 @@ ADR-0016. They use only the public HTTP API through `sdk/go/yak`
 | `task create CHANNEL [TEXT] [--title T] [--text X] [--set-label k=v] [--assignee A] [--depends-on ID] [--direct-action-required[=false]]` | `POST …/tasks` with `thread` |
 | `task convert THREAD [--assignee A] [--depends-on ID] [--direct-action-required[=false]]` | `POST …/tasks` with `thread_id` |
 | `task show ID` | `GET …/tasks/{id}` (effective view) |
-| `task list [--channel] [--subtree] [--state S]… [--assignee A\|me\|none] [--owner A\|me] [--label k\|k:v]…` | `GET …/tasks` (follows page tokens; NDJSON with `--json`) |
+| `task list [-q WORDS] [--channel] [--subtree] [--state S]… [--assignee A\|me\|none] [--owner A\|me] [--label k\|k:v]…` | `GET …/tasks` (follows page tokens; NDJSON with `--json`) |
 | `task edit ID --if-revision R [--title] [--owner] [--direct-action-required[=false]]` | `PATCH …/tasks/{id}` |
 | `task brief ID [--revision N \| --list]` | `GET …/briefs[/{revision}]` (default: current revision) |
 | `task brief ID --set --text X --reason R --if-revision R` | `POST …/briefs` (blocks the task, revokes any claim) |
