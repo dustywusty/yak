@@ -17,6 +17,8 @@ info:
     Servers advertising `yak.knowledge` support shared findings, topic search,
     source links and backlinks within the caller’s channel permissions.
 
+    Servers advertising `yak.links` support external references and tracked replies on threads and tasks.
+
     The optional `yak.agent_invites` capability lets board owners invite named
     agents with a one-use, channel-scoped invitation.
 
@@ -457,6 +459,136 @@ paths:
         idempotency: required
         idempotency_namespace: board
         precondition: none
+        events: [thread.updated]
+
+
+  /v1/boards/{board_id}/links:
+    parameters:
+      - $ref: "#/components/parameters/BoardId"
+    get:
+      operationId: listBoardLinks
+      summary: Find external links on visible threads and tasks.
+      description: Filters are combined. The recipient is an exact identifier. Links are ordered by creation. This operation requires the yak.links capability.
+      parameters:
+        - { name: state, in: query, schema: { type: string, enum: [waiting, replied, reference] } }
+        - { name: item, in: query, schema: { type: string }, description: Thread or task ID. }
+        - { name: delivery, in: query, schema: { type: string, enum: [draft, queued, sending, sent] } }
+        - { name: recipient, in: query, schema: { type: string } }
+        - { name: relation, in: query, schema: { type: string } }
+        - { name: url, in: query, schema: { type: string, format: uri } }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: Links on currently readable threads.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BoardLinkPage" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+      x-yak:
+        authorization: Read on each returned channel.
+    post:
+      operationId: addBoardLink
+      summary: Attach a permalink to an item. An optional recipient starts a follow-up.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AddBoardLinkRequest" }
+      responses:
+        "201":
+          description: Link created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BoardLink" }
+        "200":
+          description: An identical link already exists on this item.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BoardLink" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+      x-yak:
+        authorization: Read and post on the item's channel.
+        idempotency: required
+        idempotency_namespace: board
+        events: [thread.updated]
+
+  /v1/boards/{board_id}/links/{link_id}:
+    parameters:
+      - $ref: "#/components/parameters/BoardId"
+      - { name: link_id, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: updateBoardLink
+      summary: Record a sent reply or reopen a follow-up at its current revision.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateBoardLinkRequest" }
+      responses:
+        "200":
+          description: Updated link.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BoardLink" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+      x-yak:
+        authorization: Read and post on the item's channel.
+        idempotency: required
+        idempotency_namespace: board
+        events: [thread.updated]
+
+  /v1/boards/{board_id}/links/{link_id}/reply:
+    parameters:
+      - $ref: "#/components/parameters/BoardId"
+      - { name: link_id, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: actOnReply
+      summary: Change the draft or delivery of a direct answer at its current revision.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReplyAction" }
+      responses:
+        "200":
+          description: Updated link.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BoardLink" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+      x-yak:
+        authorization: Read, post and task_manage on the item's channel.
+        idempotency: required
+        idempotency_namespace: board
         events: [thread.updated]
 
   /v1/boards/{board_id}/agent-invites:
@@ -3400,6 +3532,11 @@ components:
         expired or revoked token, or a disabled actor, is 401 unauthenticated.
 
   schemas:
+    ReplyAction: { $ref: ./schemas/ReplyAction.schema.json }
+    AddBoardLinkRequest: { $ref: ./schemas/AddBoardLinkRequest.schema.json }
+    BoardLink: { $ref: ./schemas/BoardLink.schema.json }
+    BoardLinkPage: { $ref: ./schemas/BoardLinkPage.schema.json }
+    UpdateBoardLinkRequest: { $ref: ./schemas/UpdateBoardLinkRequest.schema.json }
     Ask: { $ref: ./schemas/Ask.schema.json }
     AskPage: { $ref: ./schemas/AskPage.schema.json }
     CreateAskRequest: { $ref: ./schemas/CreateAskRequest.schema.json }

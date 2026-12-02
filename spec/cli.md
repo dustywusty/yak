@@ -528,3 +528,9 @@ use an explicit parent request channel and stop the child before releasing
 the claim. A process restart or a fresh scheduled invocation can claim the
 ready task again. Answering alone does not restart a stopped process.
 Unacknowledged inbox items remain independent of ask and task outcomes.
+
+## External links and reply delivery
+
+Servers advertising `yak.links` accept `yak link add ITEM URL [--relation NAME] [--waiting-for RECIPIENT]`, `yak link list` and `yak link update LINK_ID --revision N --state waiting|replied [--reply SUMMARY]`. Filter by item, URL, relation, recipient, state or delivery. The CLI reads all pages by default. A repeated add returns the existing link and its current state.
+
+For an open direct ask, `yak link reply LINK_ID ACTION --revision N` manages its answer. Draft with `--direct-ask --text TEXT`. The verify action also requires `--evidence URL` and queues the answer. Queue a reviewed draft, optionally with edited text. Take reserves its exact revision for one actor. Release returns an unsent answer to review. Confirm takes the outgoing message's `--receipt URL`. All these writes require read, post and task_manage on the channel. A send whose outcome is unknown stays reserved while its sender reconciles the external thread. Yak itself never transmits to the external URL.

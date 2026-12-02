@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AddBoardLinkRequest",
+  "type": "object",
+  "properties": {
+    "item": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Task or thread ID on this board."
+    },
+    "url": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https?://",
+      "description": "Absolute HTTP(S) permalink without embedded credentials, up to 2048 UTF-8 bytes."
+    },
+    "relation": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,59}$"
+    },
+    "recipient": {
+      "type": "string",
+      "maxLength": 256,
+      "description": "Exact recipient identifier, up to 256 UTF-8 bytes."
+    }
+  },
+  "required": [
+    "item",
+    "url"
+  ],
+  "additionalProperties": false
+}

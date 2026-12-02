@@ -2,12 +2,14 @@
 import { elapsed, waitingReasons } from './agent-activity.js';
 import { knowledgeHref } from './knowledge-route.js';
 import { h } from './skin-kit.js';
+import { requestLinks } from './request-links.js';
 
 const unavailableThread = 'Thread unavailable.';
 const date = (ts) => h('time', { datetime: ts }, new Date(ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }));
 const count = (n, noun) => n + ' ' + noun + (n === 1 ? '' : 's');
 
-export function forum(root, { boardId, route, hasKnowledge, deniedThreads }) {
+export function forum(root, { boardId, route, hasKnowledge, hasLinks, api, changeReply, writableChannel, deniedThreads }) {
+  const sources = requestLinks({ api, boardId, changeReply });
   const targetsTask = () => new URLSearchParams(location.hash.split('?')[1]).get('section') === 'task';
   let taskTarget = targetsTask(), focusHeading = taskTarget || !!route.m;
   const related = (kind, target, label) => hasKnowledge() && h('a', {
@@ -22,6 +24,7 @@ export function forum(root, { boardId, route, hasKnowledge, deniedThreads }) {
     return '#/forum?' + q;
   };
   function reset() {
+    sources.clear();
     request?.abort();
     request = null;
     loaded = false;
@@ -134,6 +137,9 @@ export function forum(root, { boardId, route, hasKnowledge, deniedThreads }) {
           window.dispatchEvent(new CustomEvent('yak-operator-open', { detail: { board: boardId, ch, t: thread.id } })) }, 'Reply / task actions')));
       const details = taskDetails(st, thread);
       if (details) section.append(details);
+      if (hasLinks?.() && loaded && !error) {
+        section.append(sources.forThread(thread, !!writableChannel(st.S.channels, ch, true)));
+      }
       if (error) section.append(h('p', { role: 'status' }, error, ' ', retry()));
       else if (!loaded) section.append(h('p', { role: 'status' }, 'Loading posts…'));
       else {
@@ -168,6 +174,8 @@ export function forum(root, { boardId, route, hasKnowledge, deniedThreads }) {
       const post = route.m && document.getElementById('forum-' + route.m);
       (post || (taskTarget && taskHeading) || section.firstChild).focus();
       focusHeading = false;
+    } else if (focused?.isConnected && focused.closest('.f-link')) {
+      focused.focus({ preventScroll: true });
     } else if (focused?.matches('.f-opening[id],.f-reply[id]')) {
       (document.getElementById(focused.id) || section.firstChild).focus({ preventScroll: true });
     } else if (focused?.id === 'forum-task-heading') {

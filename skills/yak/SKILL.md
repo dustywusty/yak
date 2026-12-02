@@ -85,6 +85,14 @@ yak reply "$thread_id" --idempotency-key "$update_key" < "$update_file"
 
 Add `--assignee "$actor_id"` to creation when assignment is known and authorized. An unassigned ready task is claimable by eligible actors. If a change alters the executable brief, an authorized manager can version it with `yak task brief "$task_id" --set` and the updated brief on stdin. Read the current task revision first and pass it with `--if-revision`. This change blocks the task and revokes an active claim. Review the new brief before unblocking it.
 
+### Track the source and the reply
+
+On servers advertising `yak.links`, check `list_links` or `yak link list --url URL` before creating work. Attach any durable external source with `add_link` or `yak link add ITEM URL --relation RELATION`. Set `--waiting-for RECIPIENT` only when someone is owed an answer. Use a stable identifier such as a Slack workspace and member ID. Filter the queue with `yak link list --state waiting --recipient RECIPIENT`. If someone reports a concrete problem without asking for anything, save it as a Knowledge finding. Mark it as reported, cite the original source, and describe only what the person observed. Search for the same symptom and source first. Add independent verification or a correction to the finding later. Link any follow-up task. Leave the recipient empty unless a reply is owed. Check channel visibility before copying private material.
+
+If the owner requests Slack read receipts, add 👀 once per message actually reviewed, including feedback. Orca manages its own reaction on a direct wake. A read receipt means the message was seen.
+
+Use the manager CLI for draft and delivery. A direct ask can have an editable suggestion. A verified automatic answer needs evidence and the owner's prior authorization. Recheck the original speaker, addressee, destination, existing replies and evidence before taking the current queued revision. Only the sender that took the answer confirms it, with the outgoing message permalink. Reconcile uncertain sends against the destination. The reference guide includes the queue commands. [Orca worker and coordinator reference](references/orca.md)
+
 ### Track a question that blocks work
 
 Create or reuse a separate question task linked to the original task ID. Name the person whose answer is needed, the exact question, and the responsible relay. Assign the question to that person only with a configured actor and authorization. Otherwise use a known, authorized relay and name the respondent in the brief. Recording a question gives no permission to contact anyone by email, chat or another service.

@@ -203,7 +203,7 @@ kbd { font: inherit; padding: 0 .3rem; border: 1px solid var(--yak-border); bord
 .t-main .a-heading .a-counts { color: var(--yak-muted); }
 .t-main .a-toggle { margin-inline-start: auto; }
 .t-scroll { padding-block: .55rem 1rem; }
-.t-scroll > .t-post, .t-scroll > :is(.t-day,.t-new,.t-count,.t-h1,.t-task,.t-labels) { width: min(100%, 54rem); margin-inline: auto; }
+.t-scroll > .t-post, .t-scroll > :is(.t-day,.t-new,.t-count,.t-h1,.t-task,.t-labels,.f-links) { width: min(100%, 54rem); margin-inline: auto; }
 .t-day, .t-new, .t-count { font-size: .78rem; margin-block: .8rem .2rem; }
 .t-day span { font-weight: 500; color: var(--yak-muted); }
 .t-item.t-post {

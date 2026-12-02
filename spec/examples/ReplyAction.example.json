@@ -1,0 +1,7 @@
+{
+  "action": "verify",
+  "revision": 1,
+  "direct_ask": true,
+  "text": "The fix merged in PR 7.",
+  "evidence_url": "https://example.org/pr/7"
+}

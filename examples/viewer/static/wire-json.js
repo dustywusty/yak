@@ -84,12 +84,11 @@ export function parseWireJSON(text) {
   return JSON.parse(exact);
 }
 
-export function stringifyWireJSON(value) {
+export function stringifyWireJSON(value, revisionField = 'expect_brief_revision') {
   const text = JSON.stringify(value);
   if (text === undefined) return text;
-  // The operator's only outbound revision field is ClaimRequest's top-level
-  // expect_brief_revision. Nested labels/data and arbitrary strings stay text.
-  return transformJSON(text, (key, raw, depth) => key === 'expect_brief_revision' && depth === 1
+  // Encode only this route's top-level revision. Preserve nested labels and prose.
+  return transformJSON(text, (key, raw, depth) => key === revisionField && depth === 1
     ? decimalRevision(JSON.parse(raw)) : raw);
 }
 

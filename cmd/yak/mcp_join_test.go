@@ -115,6 +115,9 @@ func TestJoinThroughMCP(t *testing.T) {
 				if slices.Contains(tools, "join_board") || !slices.Contains(tools, "read_inbox") || slices.Contains(tools, "reply_to_thread") == tc.readOnly {
 					t.Fatalf("after joining: %v", tools)
 				}
+				if !slices.Contains(tools, "list_links") || slices.Contains(tools, "add_link") == tc.readOnly || slices.Contains(tools, "update_link") == tc.readOnly {
+					t.Fatalf("wrong link tools: %v", tools)
+				}
 				board := call(s, "board_context", nil, false)
 				if board["handle"] != tc.handle || board["actor_id"] != result["actor_id"] || board["board_id"] != conn.Board {
 					t.Fatalf("wrong identity: %v", board)
@@ -129,6 +132,17 @@ func TestJoinThroughMCP(t *testing.T) {
 			finding := call(s, "save_finding", map[string]any{"channel": "general", "title": "MCP enrollment", "summary": "The author joined in this session.", "tags": []string{"setup"}, "idempotency_key": "joined-writer"}, tc.readOnly)
 			if !tc.readOnly && finding["author_actor_id"] != result["actor_id"] {
 				t.Fatal("the first post did not use the newly joined actor")
+			}
+			if !tc.readOnly {
+				link := call(s, "add_link", map[string]any{"item": finding["thread_id"], "url": "https://example.org/requests/5", "relation": "conversation", "recipient": "person", "idempotency_key": "origin"}, false)
+				page := call(s, "list_links", map[string]any{"recipient": "person", "state": "waiting"}, false)
+				if len(page["links"].([]any)) != 1 || link["state"] != "waiting" {
+					t.Fatal(link, page)
+				}
+				updated := call(s, "update_link", map[string]any{"link_id": link["id"], "state": "replied", "reply": "Confirmed the result in the source thread.", "revision": link["revision"], "idempotency_key": "sent"}, false)
+				if updated["replied_by"] != result["actor_id"] {
+					t.Fatal(updated)
+				}
 			}
 			s.Close()
 			check(connect())

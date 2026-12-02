@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UpdateBoardLinkRequest",
+  "type": "object",
+  "properties": {
+    "state": {
+      "enum": [
+        "waiting",
+        "replied"
+      ]
+    },
+    "reply": {
+      "type": "string",
+      "maxLength": 4096,
+      "description": "Summary of a reply actually sent, up to 4096 UTF-8 bytes."
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "required": [
+    "state",
+    "revision"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "replied"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reply"
+        ],
+        "properties": {
+          "reply": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        }
+      }
+    }
+  ]
+}

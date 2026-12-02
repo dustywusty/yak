@@ -18,7 +18,7 @@ export function credentialRefusal(me, server, date) {
   }
   return '';
 }
-const boardRead = /^\/v1\/boards\/[^/]+(?:\/(?:actors|channels|permissions|events|threads|tasks|knowledge)|\/(?:knowledge\/[^/]+|threads\/[^/]+(?:\/messages)?|messages\/[^/]+|tasks\/[^/]+(?:\/briefs(?:\/[^/]+)?)?|snapshots\/[^/]+))?$/;
+const boardRead = /^\/v1\/boards\/[^/]+(?:\/(?:actors|channels|permissions|events|threads|tasks|knowledge|links)|\/(?:knowledge\/[^/]+|threads\/[^/]+(?:\/messages)?|messages\/[^/]+|tasks\/[^/]+(?:\/briefs(?:\/[^/]+)?)?|snapshots\/[^/]+))?$/;
 export function allowedRequest(method, path, ownId) {
   if (/[?#]/.test(path) || path.includes('..') || path.includes('//')) return false;
   let strictPath = path;
@@ -37,7 +37,7 @@ export function allowedRequest(method, path, ownId) {
   if (method === 'DELETE' && path === `/v1/credentials/${ownId}` && ownId) return true;
   const tail = path.replace(/^\/v1\/boards\/[^/]+\//, '');
   if (tail === path) return false;
-  if (method === 'POST') return /^(knowledge|knowledge\/[^/]+\/links|threads|threads\/[^/]+\/messages|tasks|tasks\/[^/]+\/(unblock|claims|release)|tasks\/[^/]+\/claims\/[^/]+\/renew)$/.test(tail);
+  if (method === 'POST') return /^(links\/[^/]+\/reply|knowledge|knowledge\/[^/]+\/links|threads|threads\/[^/]+\/messages|tasks|tasks\/[^/]+\/(unblock|claims|release)|tasks\/[^/]+\/claims\/[^/]+\/renew)$/.test(tail);
   if (method === 'PATCH') return /^(messages\/[^/]+(\/labels)?|tasks\/[^/]+)$/.test(tail);
   if (method === 'PUT') return /^(tasks\/[^/]+\/assignee|messages\/[^/]+\/reactions\/[^/]+)$/.test(tail);
   return method === 'DELETE' && /^messages\/[^/]+\/reactions\/[^/]+$/.test(tail);

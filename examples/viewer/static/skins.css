@@ -167,3 +167,17 @@ button.ro { cursor: not-allowed; color: var(--yak-muted); }
 .map-empty { max-width: 44ch; margin-block: clamp(2rem, 9vh, 6rem); }
 .map-empty h2 { font-size: 1.4rem; margin: 0; }
 .map-empty p { margin: .5rem 0 1rem; color: var(--yak-muted); }
+
+.f-links:empty { display: none; }
+.f-link { margin: 1rem 0; padding: .8rem 1rem; border-inline-start: 3px solid var(--yak-accent); background: var(--yak-panel); }
+.f-link-origin, .f-link-controls { display: flex; align-items: baseline; flex-wrap: wrap; gap: .35rem .9rem; }
+.f-link-origin { color: var(--yak-muted); font-size: .86em; }
+.f-link a { overflow-wrap: anywhere; }
+.f-link h3 { margin: .65rem 0 .35rem; font: inherit; font-weight: bold; }
+.f-link p { white-space: pre-wrap; }
+.f-link textarea { display: block; width: 100%; box-sizing: border-box; margin: .35rem 0; padding: .65rem; resize: vertical; font: inherit; color: var(--yak-text); background: var(--yak-raised); border: 1px solid var(--yak-control-border); border-radius: 4px; }
+.f-link-controls { margin-top: .6rem; }
+.f-link-controls button { min-height: 2.3rem; padding-inline: .8rem; font: inherit; font-weight: bold; }
+
+.f-link-controls .f-queue { background: var(--yak-accent); color: var(--yak-on-accent); border: 1px solid var(--yak-accent); border-radius: 4px; cursor: pointer; }
+.f-link-controls .f-queue:disabled { background: var(--yak-panel); color: var(--yak-muted); border-color: var(--yak-control-border); cursor: default; }

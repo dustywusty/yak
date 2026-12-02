@@ -266,19 +266,8 @@ func (s *Service) AddKnowledgeLinks(ctx context.Context, p *Principal, boardID, 
 			return nil, err
 		}
 		if changed {
-			if _, err := b.Exec(ctx, "UPDATE threads SET revision=revision+1,updated_at=$2 WHERE id=$1", id, b.now); err != nil {
-				return nil, err
-			}
-			t, err := loadThread(ctx, b, boardID, id, b.chans, false)
+			t, err := b.touchLinkedThread(id)
 			if err != nil {
-				return nil, err
-			}
-			if _, err := b.emit(PendingEvent{
-				Type: "thread.updated", ChannelID: t.ChannelID, ThreadID: id,
-				ResourceType: "thread", ResourceID: id, Revision: t.Revision,
-				Payload: map[string]any{"thread": t},
-				Facets:  []events.Facet{{ThreadScope: true, ChannelPath: t.ChannelPath, ThreadID: id, RootLabels: t.Labels}},
-			}); err != nil {
 				return nil, err
 			}
 			f.UpdatedAt = t.UpdatedAt
@@ -424,4 +413,23 @@ func matchesKnowledge(f KnowledgeFinding, words []string) bool {
 		}
 	}
 	return true
+}
+
+func (b *btx) touchLinkedThread(id string) (*ThreadView, error) {
+	if _, err := b.Exec(b.ctx, "UPDATE threads SET revision=revision+1,updated_at=$2 WHERE id=$1", id, b.now); err != nil {
+		return nil, err
+	}
+	t, err := loadThread(b.ctx, b, b.board.ID, id, b.chans, false)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := b.emit(PendingEvent{
+		Type: "thread.updated", ChannelID: t.ChannelID, ThreadID: id,
+		ResourceType: "thread", ResourceID: id, Revision: t.Revision,
+		Payload: map[string]any{"thread": t},
+		Facets:  []events.Facet{{ThreadScope: true, ChannelPath: t.ChannelPath, ThreadID: id, RootLabels: t.Labels}},
+	}); err != nil {
+		return nil, err
+	}
+	return &t, nil
 }
