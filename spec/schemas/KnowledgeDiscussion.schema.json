@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "KnowledgeDiscussion",
+  "type": "object",
+  "required": [
+    "finding",
+    "messages",
+    "next_page_token"
+  ],
+  "properties": {
+    "finding": {
+      "$ref": "KnowledgeFinding.schema.json"
+    },
+    "messages": {
+      "type": "array",
+      "items": {
+        "$ref": "Message.schema.json"
+      }
+    },
+    "next_page_token": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "description": "Opaque page token (\"p1.\" prefix); null on the last page."
+    }
+  }
+}

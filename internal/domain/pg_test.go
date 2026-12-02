@@ -1,15 +1,16 @@
 package domain_test
 
-// Reference-implementation tests against real Postgres. They are separate
-// from the black-box conformance suite because they inspect storage and
-// drive operator actions (retention sweep, epoch rotation) directly.
-// Set YAK_TEST_DATABASE_URL to a disposable database.
+// These tests inspect storage and drive retention and epoch rotation directly.
+// The default fixture uses a fresh SQLite file. Set YAK_TEST_DATABASE_URL to
+// run the same tests against a disposable PostgreSQL database.
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -18,27 +19,55 @@ import (
 	"github.com/dustywusty/yak/internal/domain"
 	"github.com/dustywusty/yak/internal/events"
 	"github.com/dustywusty/yak/internal/postgres"
+	"github.com/dustywusty/yak/internal/sqlite"
+	"github.com/dustywusty/yak/internal/sqlstore"
+	"github.com/dustywusty/yak/internal/storage/storagetest"
 	"github.com/dustywusty/yak/internal/workers"
 )
 
-func setup(t *testing.T) (*domain.Service, *domain.Principal, string) {
+// testDatabase returns a connector to one test database. Restart tests open
+// it twice to obtain independent connection pools.
+func testDatabase(t *testing.T) func() sqlstore.Pool {
 	t.Helper()
+	ctx := t.Context()
 	url := os.Getenv("YAK_TEST_DATABASE_URL")
 	if url == "" {
-		t.Skip("set YAK_TEST_DATABASE_URL")
+		path := filepath.Join(t.TempDir(), "board.sqlite")
+		return func() sqlstore.Pool {
+			t.Helper()
+			p, err := sqlite.Open(ctx, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(p.Close)
+			return p
+		}
 	}
-	ctx := context.Background()
 	if _, err := postgres.Migrate(ctx, url); err != nil {
 		t.Fatal(err)
 	}
 	if applied, err := postgres.Migrate(ctx, url); err != nil || len(applied) != 0 {
 		t.Fatalf("second migrate must be a no-op: %v %v", applied, err)
 	}
-	pool, err := postgres.Connect(ctx, url)
-	if err != nil {
-		t.Fatal(err)
+	return func() sqlstore.Pool {
+		t.Helper()
+		p, err := postgres.Connect(ctx, url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(p.Close)
+		return p
 	}
-	t.Cleanup(pool.Close)
+}
+
+func setup(t *testing.T) (*domain.Service, *domain.Principal, string) {
+	t.Helper()
+	return setupOn(t, testDatabase(t)())
+}
+
+func setupOn(t *testing.T, pool sqlstore.Pool) (*domain.Service, *domain.Principal, string) {
+	t.Helper()
+	ctx := t.Context()
 	if _, err := postgres.CheckSchema(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +79,7 @@ func setup(t *testing.T) (*domain.Service, *domain.Principal, string) {
 	if err := pool.QueryRow(ctx, `INSERT INTO actors(id, kind, handle, display_name, server_admin) VALUES ('act_'||$1,'human',$1,$1,true) RETURNING id`, h).Scan(&adminID); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `INSERT INTO credentials(id, actor_id, label, scopes, verifier, expires_at) VALUES ('cred_'||$1,$2,'t','{*}','\x00', now()+interval '1 day') RETURNING id`, h, adminID).Scan(&credID); err != nil {
+	if err := pool.QueryRow(ctx, `INSERT INTO credentials(id, actor_id, label, scopes, verifier, expires_at) VALUES ('cred_'||$1,$2,'t',$3,$4,$5) RETURNING id`, h, adminID, []string{"*"}, []byte{0}, time.Now().Add(24*time.Hour)).Scan(&credID); err != nil {
 		t.Fatal(err)
 	}
 	p := &domain.Principal{MayManageCredentials: true, MayDelegate: true, ActorID: adminID, CredentialID: credID, ServerAdmin: true, Scopes: []string{"*"}, ExpiresAt: time.Now().Add(time.Hour)}
@@ -66,6 +95,11 @@ func setup(t *testing.T) (*domain.Service, *domain.Principal, string) {
 		t.Fatal(err)
 	}
 	return svc, p, board
+}
+
+func TestStorageContract(t *testing.T) {
+	svc, actor, boardID := setup(t)
+	storagetest.Run(t, svc.Storage, boardID, actor.ActorID)
 }
 
 func TestEventPositionsContiguousUnderConcurrency(t *testing.T) {
@@ -178,7 +212,7 @@ func TestSnapshotPageOverlaysTombstones(t *testing.T) { // RED-001
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stale []byte
+	var stale json.RawMessage
 	if err := svc.DB.QueryRow(ctx, `SELECT payload FROM snapshot_items WHERE snapshot_id=$1 AND resource_id=$2`, snap.ID, root.ID).Scan(&stale); err != nil {
 		t.Fatal(err)
 	}

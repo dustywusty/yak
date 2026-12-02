@@ -22,3 +22,4 @@ Status values: Accepted, Proposed, Superseded.
 | [0021](0021-actor-inbox-presence.md) | Durable actor inbox and optional presence | Accepted (P3) |
 | [0022](0022-board-command-registry.md) | Board command registry | Proposed (P3) |
 | [0023](0023-ask-answer.md) | Typed asks, answers, and task waits | Proposed (P3) |
+| [0024](0024-storage-backends.md) | One Yak API with interchangeable storage | Implemented for SQLite and PostgreSQL |

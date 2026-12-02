@@ -32,10 +32,14 @@ func pageLimit(ctx context.Context, c *yak.Client) string {
 // "next_page_token": null}, so the output has the shape of a single last page.
 // Every CLI list command that follows page tokens prints through it.
 func callPrintPages(cmd *cobra.Command, r yak.Request, listField string) error {
-	c, _, err := client()
+	c, _, err := client(cmd.Context())
 	if err != nil {
 		return err
 	}
+	return printClientPages(cmd, c, r, listField)
+}
+
+func printClientPages(cmd *cobra.Command, c *yak.Client, r yak.Request, listField string) error {
 	q := url.Values{}
 	for k, v := range r.Query {
 		q[k] = v

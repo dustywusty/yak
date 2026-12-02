@@ -60,19 +60,27 @@ func (s *Service) CreateBoard(ctx context.Context, p *Principal, idem *Idem, req
 		if _, err := getActor(ctx, tx, req.OwnerActorID); err != nil {
 			return nil, err
 		}
-		b := Board{ID: ids.New("brd"), Name: req.Name, OwnerActorID: req.OwnerActorID, Revision: 1, PolicyRevision: 1, CreatedAt: now, UpdatedAt: now}
-		if _, err := tx.Exec(ctx, `INSERT INTO boards(id, name, owner_actor_id, created_at, updated_at) VALUES ($1,$2,$3,$4,$4)`, b.ID, b.Name, b.OwnerActorID, now); err != nil {
-			return nil, err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO board_heads(board_id) VALUES ($1)`, b.ID); err != nil {
-			return nil, err
-		}
-		if err := writeAudit(ctx, tx, now, &b.ID, p, "board.create", "board", b.ID, "", map[string]any{"owner_actor_id": b.OwnerActorID}); err != nil {
+		b, err := insertBoard(ctx, tx, now, p, req)
+		if err != nil {
 			return nil, err
 		}
 		pol := &authz.Policy{IsOwner: b.OwnerActorID == p.ActorID, Scopes: p.Scopes, BoardInScope: p.boardInScope(b.ID)}
 		return &Result{Status: 201, ResourceType: "board", ResourceID: b.ID, Body: boardViewOf(b, pol)}, nil
 	})
+}
+
+func insertBoard(ctx context.Context, tx pgx.Tx, now time.Time, p *Principal, req CreateBoardRequest) (Board, error) {
+	b := Board{ID: ids.New("brd"), Name: req.Name, OwnerActorID: req.OwnerActorID, Revision: 1, PolicyRevision: 1, CreatedAt: now, UpdatedAt: now}
+	if _, err := tx.Exec(ctx, `INSERT INTO boards(id, name, owner_actor_id, created_at, updated_at) VALUES ($1,$2,$3,$4,$4)`, b.ID, b.Name, b.OwnerActorID, now); err != nil {
+		return Board{}, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO board_heads(board_id) VALUES ($1)`, b.ID); err != nil {
+		return Board{}, err
+	}
+	if err := writeAudit(ctx, tx, now, &b.ID, p, "board.create", "board", b.ID, "", map[string]any{"owner_actor_id": b.OwnerActorID}); err != nil {
+		return Board{}, err
+	}
+	return b, nil
 }
 
 func (s *Service) GetBoard(ctx context.Context, p *Principal, boardID string) (*BoardView, error) {
@@ -376,20 +384,24 @@ func (s *Service) CreateGrant(ctx context.Context, p *Principal, boardID string,
 				return nil, Validation("subject actor does not exist")
 			}
 		}
-		g := GrantView{ID: ids.New("grt"), BoardID: boardID, Subject: req.Subject, Pattern: req.Pattern, Capabilities: req.Capabilities,
-			Effect: req.Effect, Revision: 1, CreatedBy: p.ActorID, CreatedAt: b.now}
-		if _, err := b.Exec(ctx, `INSERT INTO grants(id, board_id, subject_type, subject_actor_id, pattern, capabilities, effect, created_by, created_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, g.ID, boardID, req.Subject.Type, req.Subject.ActorID, g.Pattern, g.Capabilities, g.Effect, p.ActorID, b.now); err != nil {
-			return nil, err
-		}
-		if err := b.bumpPolicy(); err != nil {
-			return nil, err
-		}
-		if err := b.audit("grant.create", "grant", g.ID, "", map[string]any{"grant": g}); err != nil {
-			return nil, err
-		}
-		return &Result{Status: 201, ResourceType: "grant", ResourceID: g.ID, Body: g}, nil
+		return b.insertGrant(req)
 	})
+}
+
+func (b *btx) insertGrant(req CreateGrantRequest) (*Result, error) {
+	g := GrantView{ID: ids.New("grt"), BoardID: b.board.ID, Subject: req.Subject, Pattern: req.Pattern, Capabilities: req.Capabilities,
+		Effect: req.Effect, Revision: 1, CreatedBy: b.p.ActorID, CreatedAt: b.now}
+	if _, err := b.Exec(b.ctx, `INSERT INTO grants(id, board_id, subject_type, subject_actor_id, pattern, capabilities, effect, created_by, created_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, g.ID, b.board.ID, req.Subject.Type, req.Subject.ActorID, g.Pattern, g.Capabilities, g.Effect, b.p.ActorID, b.now); err != nil {
+		return nil, err
+	}
+	if err := b.bumpPolicy(); err != nil {
+		return nil, err
+	}
+	if err := b.audit("grant.create", "grant", g.ID, "", map[string]any{"grant": g}); err != nil {
+		return nil, err
+	}
+	return &Result{Status: 201, ResourceType: "grant", ResourceID: g.ID, Body: g}, nil
 }
 
 const grantCols = `id, board_id, subject_type, subject_actor_id, pattern, capabilities, effect, revision, created_by, created_at, revoked_at`

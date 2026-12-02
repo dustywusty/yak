@@ -13,7 +13,19 @@ const labelDiff = (a = {}, b = {}) => [
   ...Object.keys(b).filter((k) => a[k] !== b[k]).map((k) => `+${k}${b[k] === '' ? '' : `:${b[k]}`}`),
   ...Object.keys(a).filter((k) => !(k in b)).map((k) => `−${k}`)].join(' ');
 
-export function createFeed({ api, h, time, href, onTask, onUnauthorized, onError = () => {} }) {
+export async function listBoards(api, signal) {
+  const boards = [];
+  let token;
+  do {
+    const page = await api('GET', '/v1/boards', { page_token: token }, signal);
+    boards.push(...page.boards);
+    token = page.next_page_token;
+  } while (token);
+  return boards;
+}
+
+export function createFeed({ api, h, time, href, onTask, onUnauthorized, onError = () => {},
+  onBoards, onBoardEvent, onActivityEvent, onReset }) {
   const F = { boards: new Map(), entries: [], pending: [], seen: new Set(), paused: false,
     abort: null, timer: null, visible: false };
   // Element references are taken once. A view may move the feed out of the
@@ -27,26 +39,47 @@ export function createFeed({ api, h, time, href, onTask, onUnauthorized, onError
     if (!drawFailed) { drawFailed = true; console.error('Activity feed: draw failed', e); onError(`Activity feed could not draw: ${e.message}`); }
   };
   const guard = (fn) => (...args) => { try { fn(...args); } catch (e) { report(e); } };
+  const announce = guard((entry) => {
+    onBoardEvent?.(entry.ev, entry.rec);
+    if (F.visible && !F.paused && onActivityEvent && visible(entry)) onActivityEvent(entry.ev, entry.rec);
+  });
 
   function start() {
     if (F.abort) return;
     F.abort = new AbortController();
-    relist();
-    F.timer = setInterval(relist, 60000); // boards that appear later
+    const refresh = () => refreshBoards().catch(() => {}); // retry at the next relist
+    refresh();
+    F.timer = setInterval(refresh, 60000); // boards that appear later
   }
 
   function stop() {
     F.abort?.abort();
     clearInterval(F.timer);
-    Object.assign(F, { abort: null, boards: new Map(), entries: [], pending: [], seen: new Set() });
+    listing = null;
+    Object.assign(F, { abort: null, boards: new Map(), entries: [], pending: [], seen: new Set(), paused: false });
+    $('feed').replaceChildren();
+    renderBoardFilter();
     render();
+  }
+
+  let listing;
+  // Opening the directory can share a scheduled or startup list request.
+  function refreshBoards() {
+    if (!listing) {
+      const pending = relist().finally(() => { if (listing === pending) listing = null; });
+      listing = pending;
+    }
+    return listing;
   }
 
   async function relist() {
     const signal = F.abort?.signal;
     try {
-      const { boards } = await api('GET', '/v1/boards', {}, signal);
+      const boards = await listBoards(api, signal);
       if (!signal || signal.aborted || F.abort?.signal !== signal) return;
+      const listed = new Set(boards.map(b => b.id));
+      const removed = [...F.boards.keys()].filter(id => !listed.has(id));
+      for (const id of removed) removeBoard(id);
       for (const b of boards) {
         const rec = F.boards.get(b.id);
         if (rec) {
@@ -55,18 +88,37 @@ export function createFeed({ api, h, time, href, onTask, onUnauthorized, onError
           continue;
         }
         const r = { board: b, actors: new Map(), actorsState: 'incomplete', titles: new Map(), cursor: null, state: 'connecting' };
+        r.refreshActors = () => loadActors(r, signal);
         F.boards.set(b.id, r);
         loadActors(r, signal);
         loop(r, signal);
       }
       renderBoardFilter();
+      if (removed.length) render();
+      onBoards?.(boards);
     } catch (e) {
       if (signal && !signal.aborted && F.abort?.signal === signal && e.status === 401) onUnauthorized();
+      throw e;
     }
   }
 
-  async function loadActors(rec, signal) {
-    if (rec.actorsState === 'loading') return;
+  function forgetEntries(id) {
+    F.entries = F.entries.filter(e => e.rec.board.id !== id);
+    F.pending = F.pending.filter(e => e.rec.board.id !== id);
+    onReset?.(id);
+  }
+
+  function removeBoard(id) {
+    F.boards.delete(id);
+    forgetEntries(id);
+  }
+
+  function loadActors(rec, signal) {
+    if (!rec.actorRead) rec.actorRead = readActors(rec, signal).finally(() => { rec.actorRead = null; });
+    return rec.actorRead;
+  }
+
+  async function readActors(rec, signal) {
     rec.actorsState = 'loading';
     const active = () => !signal.aborted && F.boards.get(rec.board.id) === rec && F.abort?.signal === signal;
     try {
@@ -96,19 +148,28 @@ export function createFeed({ api, h, time, href, onTask, onUnauthorized, onError
       try {
         const pos = rec.cursor ? { cursor: rec.cursor } : { from: 'latest' };
         const page = await api('GET', path, { ...pos, wait_ms: backoff > 1000 || !rec.cursor ? 0 : WAIT_MS, limit: 200 }, signal);
+        if (signal.aborted || F.boards.get(rec.board.id) !== rec) return;
         rec.cursor = page.next_cursor; // EVT-008
         rec.state = 'live';
         backoff = 1000;
         for (const ev of page.events) add(rec, ev);
         if (page.events.length) render(); else renderStatus();
       } catch (e) {
-        if (signal.aborted || e.name === 'AbortError') return;
+        if (signal.aborted || e.name === 'AbortError' || F.boards.get(rec.board.id) !== rec) return;
         if (e.status === 401) return onUnauthorized();
-        if (e.status === 404) { F.boards.delete(rec.board.id); renderBoardFilter(); return; }
+        if (e.status === 403 || e.status === 404) {
+          removeBoard(rec.board.id);
+          renderBoardFilter();
+          render();
+          onBoards?.([...F.boards.values()].map(r => r.board));
+          return;
+        }
         const code = e.problem?.code;
         if (code === 'resync_required' || code === 'cursor_expired' || e.status === 400) {
           // EVT-009: restart this board's position at the head; mark the gap.
           rec.cursor = null;
+          rec.titles = new Map();
+          forgetEntries(rec.board.id);
           push({ id: `resync-${rec.board.id}-${Date.now()}`, marker: `resynced (${code || e.status})`, rec, at: new Date().toISOString() });
           render();
           await sleep(1000);
@@ -123,6 +184,7 @@ export function createFeed({ api, h, time, href, onTask, onUnauthorized, onError
   }
 
   function add(rec, ev) {
+    if (ev.board_id && ev.board_id !== rec.board.id) return;
     if (F.seen.has(ev.id)) return; // EVT-003
     F.seen.add(ev.id);
     if (F.seen.size > 5000) F.seen.delete(F.seen.values().next().value);
@@ -132,7 +194,9 @@ export function createFeed({ api, h, time, href, onTask, onUnauthorized, onError
     if (p.task) rec.titles.set(p.task.thread_id, p.task.title);
     // message.* payloads carry the thread title at commit (EVT-013).
     if (typeof p.thread_title === 'string' && ev.thread_id) rec.titles.set(ev.thread_id, p.thread_title);
-    push({ id: ev.id, ev, rec, at: ev.recorded_at, count: 1 });
+    const entry = { id: ev.id, ev, rec, at: ev.recorded_at, count: 1 };
+    push(entry);
+    announce(entry);
   }
 
   const renewalOf = (e) => e.ev?.type === 'task.claim_renewed' && e.ev.payload.task?.id;
@@ -153,9 +217,13 @@ export function createFeed({ api, h, time, href, onTask, onUnauthorized, onError
     if (!threadId) return '';
     if (rec.titles.has(threadId)) return rec.titles.get(threadId);
     rec.titles.set(threadId, '…');
+    const titles = rec.titles;
     api('GET', `/v1/boards/${enc(rec.board.id)}/threads/${enc(threadId)}`, {}, F.abort?.signal)
-      .then((r) => { rec.titles.set(threadId, r.thread.title); render(); })
-      .catch(() => rec.titles.set(threadId, '(thread not visible)'));
+      .then((r) => {
+        if (F.boards.get(rec.board.id) !== rec || rec.titles !== titles) return;
+        titles.set(threadId, r.thread.title); render();
+      })
+      .catch(() => titles.set(threadId, '(thread not visible)'));
     return '…';
   }
 
@@ -216,7 +284,7 @@ export function createFeed({ api, h, time, href, onTask, onUnauthorized, onError
     const link = ev.thread_id
       ? href({ board: rec.board.id, sub: true, t: ev.thread_id, m: p.message?.id || '' })
       : href({ board: rec.board.id, sub: true, ch: path || '' });
-    return h('li', {}, h('a', { href: link },
+    return h('li', { 'data-live-event': ev.id }, h('a', { href: link, 'data-control': `feed:${ev.id}` },
       h('div', { class: 'meta' }, time(e.at), ` · ${rec.board.name}`, path ? ` · #${path}` : '',
         ' · ', h('span', { class: 'actor' }, `${who(rec, ev.actor_id)}${ev.on_behalf_of_actor_id ? ` for ${who(rec, ev.on_behalf_of_actor_id)}` : ''}`)),
       h('div', {}, h('span', { class: `type type-${kind}` }, ev.type), e.count > 1 ? ` ×${e.count} ` : ' ',
@@ -250,14 +318,32 @@ export function createFeed({ api, h, time, href, onTask, onUnauthorized, onError
     if (!F.visible) return;
     const rows = [];
     for (const e of F.entries) { try { if (visible(e)) rows.push(row(e)); } catch (err) { report(err); } } // one bad entry skips only its row
-    $('feed').replaceChildren(...(rows.length ? rows : [h('li', { class: 'muted' }, 'Waiting for activity…')]));
+    const list = $('feed');
+    const focused = list.contains(document.activeElement) && document.activeElement.dataset.control;
+    const scroll = list.closest('.t-scroll');
+    let anchor, anchorTop;
+    if (scroll?.scrollTop > 0) {
+      const top = scroll.getBoundingClientRect().top;
+      const bounds = list.getBoundingClientRect();
+      // A new event is prepended. Keep the same row (or the content following
+      // the feed) at its previous offset while someone is reading further down.
+      if (bounds.bottom <= top) anchor = list.parentElement.nextElementSibling;
+      else if (bounds.top <= top) anchor = [...list.children].find(el => el.dataset.liveEvent && el.getBoundingClientRect().bottom > top);
+      anchorTop = anchor?.getBoundingClientRect().top;
+    }
+    list.replaceChildren(...(rows.length ? rows : [h('li', { class: 'muted' }, 'Waiting for activity…')]));
+    if (anchor && !anchor.isConnected) anchor = list.querySelector(`[data-live-event="${CSS.escape(anchor.dataset.liveEvent)}"]`);
+    if (anchor) scroll.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
+    if (focused) list.querySelector(`[data-control="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   }
 
   function togglePause() {
     F.paused = !F.paused;
     if (!F.paused) {
+      const newest = F.visible && onActivityEvent && F.pending.find(e => typeof e.ev?.type === 'string' && visible(e));
       for (const e of F.pending.reverse()) push(e, F.entries);
       F.pending = [];
+      if (newest) onActivityEvent(newest.ev, newest.rec);
     }
     render();
   }
@@ -265,6 +351,6 @@ export function createFeed({ api, h, time, href, onTask, onUnauthorized, onError
   function setVisible(v) { F.visible = v; if (v) render(); }
 
   $('feed-pause').addEventListener('click', togglePause);
-  for (const id of ['feed-board', 'feed-kind', 'feed-inval']) $(id).addEventListener('change', render);
-  return { start, stop, setVisible };
+  for (const id of ['feed-board', 'feed-kind', 'feed-inval']) $(id).addEventListener('change', () => { onReset?.(); render(); });
+  return { start, stop, setVisible, refreshBoards };
 }

@@ -4,33 +4,39 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>Yak Viewer</title>
+<title>Yak</title>
 <link rel="icon" href="data:,">
+<link rel="stylesheet" href="palettes.css">
+<link rel="stylesheet" href="wordmark.css">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="skins.css">
 <link rel="stylesheet" href="term.css">
+<link rel="stylesheet" href="knowledge.css">
 <link rel="stylesheet" href="operator.css">
-<script type="module" src="app.js"></script>
+<link rel="stylesheet" href="live-changes.css">
+<script type="module" src="app.js" blocking="render"></script>
 </head>
 <body>
 <header class="top">
-  <a class="brand" href="#/">Yak viewer</a>
-  <nav id="nav" class="nav" hidden><a href="#/" data-view="term">Chat</a><a href="#/board" data-view="skin-board">Lanes</a><a href="#/forum" data-view="skin-forum">Forum</a><a href="#/boards" data-view="boards">Switch board</a></nav>
+  <a class="brand" href="#/" aria-label="Yak home"><span class="yak-wordmark">Yak<span aria-hidden="true">.</span></span></a>
+  <nav id="nav" class="nav" aria-label="Board views" hidden><a href="#/" data-view="term">Chat</a><a href="#/board" data-view="skin-board">Lanes</a><a href="#/map" data-view="skin-map">Task map</a><a href="#/forum" data-view="skin-forum">Forum</a><a id="knowledge-nav" href="#/knowledge" data-view="skin-knowledge" hidden>Knowledge</a><a href="#/boards" data-view="boards">Switch board</a></nav>
   <span class="spacer"></span>
   <span id="status" class="status" hidden></span>
   <span id="me" class="me"></span>
+  <span id="header-appearance"><label id="appearance">Appearance <select id="color-theme"></select></label></span>
   <button id="forget" type="button" hidden>Forget token</button>
 </header>
 <aside id="operator-session" hidden aria-label="Operator session"><span id="operator-identity"></span> <button id="operator-tools" type="button">Operator tools</button> <button id="operator-logout" type="button">Logout (revokes token everywhere)</button></aside>
 <div id="banner" class="banner" role="status" hidden></div>
+<div id="board-change" class="live-change-status" role="status" aria-live="polite" aria-atomic="true"></div>
 
 <main id="login" class="panel narrow" hidden>
-  <h1>Connect</h1>
-  <p>Paste a read-scoped Yak token for read-only viewing. It stays in this tab’s session storage. Operator tokens stay in memory, expire within 12 hours, and must have credential management and delegation disabled.</p>
+  <h1 id="login-title">Connect to Yak</h1>
+  <p id="login-help">Use a read-only token to see your boards, conversations and tasks. The token stays in this tab.</p>
   <form id="login-form">
     <label for="token">Token</label>
     <input id="token" type="password" autocomplete="off" spellcheck="false" required placeholder="yak.cred_….…">
-    <label id="operator-option" hidden><input id="operator-login" type="checkbox"> Enter operator mode (human, board-limited token; memory only; logout revokes it everywhere)</label>
+    <label id="operator-option" hidden><input id="operator-login" type="checkbox"> Enter operator mode with a short-lived human token for this board. Logout revokes the token everywhere.</label>
     <button id="connect" type="submit">Connect</button>
   </form>
   <div role="status"><p id="login-error" class="error" hidden></p><p id="login-status" hidden></p></div>
@@ -51,12 +57,12 @@
 
 <main id="skin" class="skin" hidden></main>
 
-<main id="boards" class="panel narrow" hidden>
+<main id="boards" class="panel narrow" data-live-directory hidden>
   <h1>Switch board</h1>
-  <p>Choose a board to open its Chat.</p>
   <ul id="board-list" class="list"></ul>
 </main>
 
 <main id="term" class="term" hidden></main>
+<footer id="chat-footer" class="t-foot" hidden><span id="chat-status"></span><button id="chat-shortcuts" type="button" aria-haspopup="dialog" aria-keyshortcuts="?">Shortcuts</button><span id="chat-appearance"></span></footer>
 </body>
 </html>

@@ -94,25 +94,29 @@ func (m *MessageView) facet(rootLabels map[string]string) events.Facet {
 }
 
 // taskStateLabelSQL is the computed root label yak.task.state of thread
-// alias t: the effective task state (ADR-0004), or {} for a thread without a
+// alias t: the effective task state (ADR-0004), or NULL for a thread without a
 // task. It is never stored in message_labels (ADR-0016 §5, TASK-027..029).
-const taskStateLabelSQL = `COALESCE((SELECT jsonb_build_object('yak.task.state', abby_task_effective_state(tk.state, tk.claim_expires_at, statement_timestamp()))
-	FROM tasks tk WHERE tk.thread_id=t.id), '{}'::jsonb)`
+const taskStateLabelSQL = `(SELECT abby_task_effective_state(tk.state, tk.claim_expires_at, statement_timestamp())
+	FROM tasks tk WHERE tk.thread_id=t.id)`
 
 const msgCols = `m.id, m.board_id, m.thread_id, t.channel_id, m.seq, (t.root_message_id = m.id), m.author_actor_id, m.credential_id, m.run_id,
 	m.reply_to_message_id, m.text, m.extensions, m.revision, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.deletion_kind,
-	COALESCE((SELECT jsonb_object_agg(key, value) FROM message_labels WHERE message_id=m.id), '{}'::jsonb)
-	  || CASE WHEN t.root_message_id = m.id THEN ` + taskStateLabelSQL + ` ELSE '{}'::jsonb END,
+	COALESCE((SELECT jsonb_object_agg(key, value) FROM message_labels WHERE message_id=m.id), '{}'::jsonb),
+	CASE WHEN t.root_message_id = m.id THEN ` + taskStateLabelSQL + ` END,
 	COALESCE((SELECT array_agg(actor_id ORDER BY actor_id) FROM message_mentions WHERE message_id=m.id), '{}')`
 
 func scanMessage(r pgx.Row, chans map[string]channelRow) (MessageView, error) {
 	var m MessageView
 	var delAt *time.Time
 	var delBy, delKind *string
+	var taskState *string
 	err := r.Scan(&m.ID, &m.BoardID, &m.ThreadID, &m.ChannelID, &m.Seq, &m.IsRoot, &m.AuthorActorID, &m.Attribution.CredentialID, &m.Attribution.RunID,
-		&m.ReplyToMessageID, &m.Text, &m.Extensions, &m.Revision, &m.CreatedAt, &m.EditedAt, &delAt, &delBy, &delKind, &m.Labels, &m.Mentions)
+		&m.ReplyToMessageID, &m.Text, &m.Extensions, &m.Revision, &m.CreatedAt, &m.EditedAt, &delAt, &delBy, &delKind, &m.Labels, &taskState, &m.Mentions)
 	if err != nil {
 		return m, err
+	}
+	if taskState != nil {
+		m.Labels[TaskStateLabel] = *taskState
 	}
 	for _, c := range chans {
 		if c.ID == m.ChannelID {
@@ -139,15 +143,19 @@ func loadMessage(ctx context.Context, q querier, boardID, id string, chans map[s
 }
 
 const threadCols = `t.id, t.board_id, t.channel_id, t.title, t.root_message_id, t.created_by, t.revision, t.message_count, t.last_message_id, t.created_at, t.updated_at,
-	COALESCE((SELECT jsonb_object_agg(key, value) FROM message_labels WHERE message_id=t.root_message_id), '{}'::jsonb) || ` + taskStateLabelSQL + `,
+	COALESCE((SELECT jsonb_object_agg(key, value) FROM message_labels WHERE message_id=t.root_message_id), '{}'::jsonb), ` + taskStateLabelSQL + `,
 	t.created_position, (SELECT tk.id FROM tasks tk WHERE tk.thread_id=t.id)`
 
 func scanThread(r pgx.Row, chans map[string]channelRow) (ThreadView, int64, error) {
 	var t ThreadView
 	var pos int64
-	err := r.Scan(&t.ID, &t.BoardID, &t.ChannelID, &t.Title, &t.RootMessageID, &t.CreatedBy, &t.Revision, &t.MessageCount, &t.LastMessageID, &t.CreatedAt, &t.UpdatedAt, &t.Labels, &pos, &t.TaskID)
+	var taskState *string
+	err := r.Scan(&t.ID, &t.BoardID, &t.ChannelID, &t.Title, &t.RootMessageID, &t.CreatedBy, &t.Revision, &t.MessageCount, &t.LastMessageID, &t.CreatedAt, &t.UpdatedAt, &t.Labels, &taskState, &pos, &t.TaskID)
 	if err != nil {
 		return t, 0, err
+	}
+	if taskState != nil {
+		t.Labels[TaskStateLabel] = *taskState
 	}
 	for _, c := range chans {
 		if c.ID == t.ChannelID {
@@ -271,10 +279,10 @@ func (b *btx) resolveMentions(path, text string, explicit []string) ([]string, e
 	return out, nil
 }
 
-func (b *btx) insertMessage(m *MessageView, labels map[string]string) error {
-	ext, _ := json.Marshal(m.Extensions)
-	if m.Extensions == nil {
-		ext = nil
+func (b *btx) insertMessage(m *MessageView, labels map[string]string, replyRecipient string) error {
+	var ext json.RawMessage
+	if m.Extensions != nil {
+		ext = jsonOf(m.Extensions)
 	}
 	var runID *string
 	if b.p.RunID != "" {
@@ -295,7 +303,7 @@ func (b *btx) insertMessage(m *MessageView, labels map[string]string) error {
 			return err
 		}
 	}
-	return b.enqueueInbox(m, "mention", m.ID, m.Mentions)
+	return b.enqueueMessageInbox(m, replyRecipient)
 }
 
 // ---- threads ----
@@ -333,23 +341,9 @@ func (s *Service) CreateThread(ctx context.Context, p *Principal, boardID string
 	}
 	idem.Request = req
 	return s.boardMutation(ctx, p, boardID, idem, func(b *btx) (*Result, error) {
-		// Without read, a channel is indistinguishable from an absent one
-		// (AUTH-015); only readable targets reveal a 403.
-		if !b.policy.Has(req.Channel, authz.Read) {
-			return nil, E(404, "not_found", "channel %q not found", req.Channel)
-		}
-		if !b.policy.Has(req.Channel, authz.Post) {
-			return nil, Forbidden("post required in %q", req.Channel)
-		}
-		ch, ok := b.chans[req.Channel]
-		if !ok {
-			if !b.policy.Has(req.Channel, authz.ChannelManage) {
-				return nil, E(404, "not_found", "channel %q does not exist and caller may not create it", req.Channel)
-			}
-			var err error
-			if ch, err = b.createChannel(req.Channel, "inherited"); err != nil {
-				return nil, err
-			}
+		ch, err := b.channelForPost(req.Channel)
+		if err != nil {
+			return nil, err
 		}
 		body, err := b.insertThread(ch, req, "", "")
 		if err != nil {
@@ -357,6 +351,24 @@ func (s *Service) CreateThread(ctx context.Context, p *Principal, boardID string
 		}
 		return &Result{Status: 201, ResourceType: "thread", ResourceID: body.Thread.ID, Body: body}, nil
 	})
+}
+
+// channelForPost implements ordinary thread creation, including inherited
+// channel creation when the caller has channel_manage.
+func (b *btx) channelForPost(path string) (channelRow, error) {
+	if !b.policy.Has(path, authz.Read) {
+		return channelRow{}, E(404, "not_found", "channel %q not found", path)
+	}
+	if !b.policy.Has(path, authz.Post) {
+		return channelRow{}, Forbidden("post required in %q", path)
+	}
+	if ch, ok := b.chans[path]; ok {
+		return ch, nil
+	}
+	if !b.policy.Has(path, authz.ChannelManage) {
+		return channelRow{}, E(404, "not_found", "channel %q does not exist and caller may not create it", path)
+	}
+	return b.createChannel(path, "inherited")
 }
 
 // insertThread creates a thread and its root message and emits
@@ -390,7 +402,7 @@ func (b *btx) insertThread(ch channelRow, req CreateThreadRequest, taskID, taskS
 		VALUES ($1,$2,$3,$4,$5,$6,$5,$7,$7,$8,$8)`, tid, boardID, ch.ID, req.Title, mid, b.p.ActorID, pos, b.now); err != nil {
 		return ThreadWithRoot{}, err
 	}
-	if err := b.insertMessage(&m, labels); err != nil {
+	if err := b.insertMessage(&m, labels, ""); err != nil {
 		return ThreadWithRoot{}, err
 	}
 	if _, err := b.emit(PendingEvent{Type: "thread.created", ChannelID: ch.ID, ThreadID: tid, ResourceType: "thread", ResourceID: tid, Revision: 1,
@@ -544,10 +556,10 @@ func (s *Service) Reply(ctx context.Context, p *Principal, boardID, threadID str
 			e.Extra = map[string]any{"latest_message_id": t.LastMessageID}
 			return nil, e
 		}
+		replyRecipient := t.CreatedBy
 		if req.ReplyToMessageID != nil {
-			var tid string
-			err := b.QueryRow(ctx, `SELECT thread_id FROM messages WHERE id=$1 AND board_id=$2`, *req.ReplyToMessageID, boardID).Scan(&tid)
-			if errors.Is(err, pgx.ErrNoRows) || (err == nil && tid != threadID) {
+			err := b.QueryRow(ctx, `SELECT author_actor_id FROM messages WHERE id=$1 AND board_id=$2 AND thread_id=$3`, *req.ReplyToMessageID, boardID, threadID).Scan(&replyRecipient)
+			if errors.Is(err, pgx.ErrNoRows) {
 				return nil, Validation("reply_to_message_id must identify a message in this thread")
 			}
 			if err != nil {
@@ -566,7 +578,7 @@ func (s *Service) Reply(ctx context.Context, p *Principal, boardID, threadID str
 		m := MessageView{ID: ids.New("msg"), BoardID: boardID, ThreadID: threadID, ChannelID: ch.ID, ChannelPath: ch.Path, Seq: lastSeq + 1,
 			AuthorActorID: p.ActorID, ReplyToMessageID: req.ReplyToMessageID, Text: &text, Labels: labels, Mentions: mentions,
 			Extensions: req.Extensions, Revision: 1, CreatedAt: b.now}
-		if err := b.insertMessage(&m, labels); err != nil {
+		if err := b.insertMessage(&m, labels, replyRecipient); err != nil {
 			return nil, err
 		}
 		pos := b.head + 1
@@ -614,11 +626,15 @@ func (s *Service) ListMessages(ctx context.Context, p *Principal, boardID, threa
 	if _, ok := v.canRead(t.ChannelID); !ok {
 		return nil, NotFound("thread")
 	}
-	rows, err := s.DB.Query(ctx, `SELECT `+msgCols+` FROM messages m JOIN threads t ON t.id=m.thread_id WHERE m.thread_id=$1 AND m.seq > $2 ORDER BY m.seq LIMIT $3`, threadID, afterSeq, limit+1)
+	return listMessagePage(ctx, s.DB, v.chans, threadID, afterSeq, limit)
+}
+
+func listMessagePage(ctx context.Context, q querier, chans map[string]channelRow, threadID string, afterSeq int64, limit int) (*MessagePage, error) {
+	rows, err := q.Query(ctx, `SELECT `+msgCols+` FROM messages m JOIN threads t ON t.id=m.thread_id WHERE m.thread_id=$1 AND m.seq > $2 ORDER BY m.seq LIMIT $3`, threadID, afterSeq, limit+1)
 	if err != nil {
 		return nil, err
 	}
-	msgs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (MessageView, error) { return scanMessage(r, v.chans) })
+	msgs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (MessageView, error) { return scanMessage(r, chans) })
 	if err != nil {
 		return nil, err
 	}
@@ -690,7 +706,7 @@ func (s *Service) EditMessage(ctx context.Context, p *Principal, boardID, messag
 				return nil, err
 			}
 		}
-		if err := b.enqueueInbox(&m, "mention", m.ID, m.Mentions); err != nil {
+		if err := b.enqueueMessageInbox(&m, ""); err != nil {
 			return nil, err
 		}
 		if _, err := b.emit(PendingEvent{Type: "message.edited", ChannelID: m.ChannelID, ThreadID: m.ThreadID, ResourceType: "message", ResourceID: m.ID,
@@ -807,7 +823,7 @@ func (b *btx) rootProtected(m MessageView) error {
 // scrubMessage replaces every retained projection of a message's content with
 // the tombstone: event payloads and facets, and snapshot items.
 func (b *btx) scrubMessage(tomb MessageView, rootLabels map[string]string) error {
-	tj, _ := json.Marshal(tomb)
+	tj := jsonOf(tomb)
 	// Root messages also appear inside their thread.created event, whose
 	// resource is the thread; both lookups use the resource_id index.
 	rootThread := ""
@@ -840,7 +856,7 @@ func (b *btx) scrubMessage(tomb MessageView, rootLabels map[string]string) error
 		return err
 	}
 	for _, u := range ups {
-		fj, _ := json.Marshal(u.facets)
+		fj := jsonOf(u.facets)
 		if _, err := b.Exec(b.ctx, `UPDATE events SET payload = jsonb_set(payload, '{message}', $3::jsonb), facets=$4 WHERE board_id=$1 AND position=$2`,
 			b.board.ID, u.pos, tj, fj); err != nil {
 			return err

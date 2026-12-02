@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CreateKnowledgeRequest",
+  "type": "object",
+  "required": [
+    "channel",
+    "title",
+    "summary"
+  ],
+  "properties": {
+    "channel": {
+      "$ref": "ChannelPath.schema.json"
+    },
+    "title": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "summary": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 32
+    },
+    "links": {
+      "type": "array",
+      "items": {
+        "$ref": "KnowledgeTarget.schema.json"
+      },
+      "maxItems": 64
+    }
+  },
+  "additionalProperties": false
+}

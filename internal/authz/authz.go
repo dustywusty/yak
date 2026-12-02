@@ -107,7 +107,8 @@ type Policy struct {
 	PrivatePaths []string // every private channel path on the board
 	// Credential ceiling.
 	Scopes       []string
-	BoardInScope bool // false if the credential's board_ids excludes this board
+	BoardInScope bool   // false if the credential's board_ids excludes this board
+	ChannelPath  string // optional exact channel bound to an invited credential
 }
 
 func (p *Policy) scoped(c string) bool {
@@ -141,7 +142,7 @@ func patternWithin(pat, boundary string) bool {
 
 // Has reports whether the actor+credential holds capability c on path.
 func (p *Policy) Has(path, c string) bool {
-	if !p.scoped(c) {
+	if !p.scoped(c) || (p.ChannelPath != "" && path != p.ChannelPath) {
 		return false
 	}
 	boundary := p.Boundary(path)
@@ -175,7 +176,7 @@ func (p *Policy) Caps(path string) []string {
 // grant of board_admin) and no deny of board_admin, within the credential
 // ceiling. Ownership does not override a deny (ADR-002).
 func (p *Policy) IsBoardAdmin() bool {
-	if !p.scoped(BoardAdmin) {
+	if !p.scoped(BoardAdmin) || p.ChannelPath != "" {
 		return false
 	}
 	allowed := p.IsOwner
@@ -198,7 +199,7 @@ func (p *Policy) HasAnyAllow() bool {
 		return false
 	}
 	for _, g := range p.Grants {
-		if g.Effect == "allow" {
+		if g.Effect == "allow" && (p.ChannelPath == "" || Matches(g.Pattern, p.ChannelPath)) {
 			return true
 		}
 	}
@@ -219,6 +220,9 @@ func (p *Policy) Fingerprint() string {
 	sort.Strings(priv)
 	for _, x := range priv {
 		parts = append(parts, "p:"+x)
+	}
+	if p.ChannelPath != "" {
+		parts = append(parts, "channel:"+p.ChannelPath)
 	}
 	sc := slices.Clone(p.Scopes)
 	sort.Strings(sc)

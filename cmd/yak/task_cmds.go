@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 
 	"github.com/dustywusty/yak/sdk/go/yak"
@@ -18,32 +20,38 @@ import (
 
 // ---- shared helpers ----
 
-// proofArg reads the claim proof from --proof-file or YAK_CLAIM_PROOF.
-// Proofs are never accepted as command-line values (like tokens).
-func proofArg(cmd *cobra.Command) (string, error) {
+// An explicit proof source takes precedence over the local claim.
+func proofArg(cmd *cobra.Command, c *yak.Client, cache claimCache) (cachedClaim, error) {
+	var proof string
 	if f, _ := cmd.Flags().GetString("proof-file"); f != "" {
 		b, err := os.ReadFile(f)
 		if err != nil {
-			return "", err
+			return cachedClaim{}, err
 		}
-		return strings.TrimSpace(string(b)), nil
+		proof = string(b)
+	} else if v := yakEnv("YAK_CLAIM_PROOF"); v != "" {
+		proof = v
+	} else {
+		entry, err := cache.read()
+		if err == nil && entry.Proof != "" {
+			// The SDK applies the proof to every request on its transport.
+			c.HTTP.CheckRedirect = rejectCredentialRedirect
+			return entry, nil
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return cachedClaim{}, fmt.Errorf("read saved claim (or pass --proof-file): %w", err)
+		}
+		return cachedClaim{}, usage("no saved claim for this task and credential: pass --proof-file F or set YAK_CLAIM_PROOF")
 	}
-	if v := yakEnv("YAK_CLAIM_PROOF"); v != "" {
-		return strings.TrimSpace(v), nil
+	proof = strings.TrimSpace(proof)
+	if proof == "" {
+		return cachedClaim{}, usage("the supplied claim proof is empty")
 	}
-	return "", usage("this command needs the claim proof: pass --proof-file F or set YAK_CLAIM_PROOF")
+	return cachedClaim{Proof: proof}, nil
 }
 
 func addProofFlag(cmd *cobra.Command) {
-	cmd.Flags().String("proof-file", "", "file holding the claim proof (env YAK_CLAIM_PROOF)")
-}
-
-func writeSecretFile(path, s string) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(s+"\n"), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	cmd.Flags().String("proof-file", "", "use this proof instead of YAK_CLAIM_PROOF or the locally saved claim")
 }
 
 func addIfRevision(cmd *cobra.Command, required bool) {
@@ -237,29 +245,40 @@ func printTaskDetail(t *yak.Task) error {
 	return nil
 }
 
-// printClaim prints a claim response. The proof goes to proofFile if set,
-// else to stdout (human) or in the JSON document (--json).
-func printClaim(cr *yak.ClaimResponse, proofFile string) error {
+func printClaim(cmd *cobra.Command, c *yak.Client, board string, cr *yak.ClaimResponse) error {
+	proofFile, _ := cmd.Flags().GetString("proof-file")
+	saved := false
 	proof := cr.ProofValue()
 	if proofFile != "" && proof != "" {
-		if err := writeSecretFile(proofFile, proof); err != nil {
+		if err := publishPrivate(proofFile, true, func(w io.Writer) error {
+			_, err := fmt.Fprintln(w, proof)
+			return err
+		}); err != nil {
 			return err
 		}
 		cp := *cr
 		cp.Proof = nil
 		cr = &cp
+	} else if cr.Claimed() && !cr.ProofUnavailable && proof != "" {
+		var err error
+		saved, err = taskClaimCache(c, board, cr.Claim.TaskID).remember(cr.Claim, proof)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "could not save this claim locally: %v. Keep the returned proof for claimant commands.\n", err)
+		}
 	}
 	if gf.json {
 		return printJSON(cr)
 	}
-	c := cr.Claim
+	cl := cr.Claim
 	fmt.Fprintf(os.Stderr, "claimed task %s: claim %s, execution %s, epoch %d, lease %ds, expires %s, brief revision %d\n",
-		c.TaskID, c.ID, c.ExecutionID, c.Epoch, c.LeaseSeconds, c.ExpiresAt.Format(time.RFC3339Nano), c.BriefRevision)
+		cl.TaskID, cl.ID, cl.ExecutionID, cl.Epoch, cl.LeaseSeconds, cl.ExpiresAt.Format(time.RFC3339Nano), cl.BriefRevision)
 	switch {
 	case cr.ProofUnavailable:
-		fmt.Fprintln(os.Stderr, "proof unavailable (replay); you cannot act as the claimant; the claim lapses at expiry")
+		fmt.Fprintln(os.Stderr, "server replay returned no proof")
 	case proofFile != "":
 		fmt.Fprintf(os.Stderr, "proof written to %s\n", proofFile)
+	case saved && isatty.IsTerminal(os.Stdout.Fd()):
+		fmt.Fprintln(os.Stderr, "claim saved locally for your next task command")
 	default:
 		fmt.Println(proof)
 	}
@@ -276,11 +295,14 @@ func claimErr(cr *yak.ClaimResponse) error {
 // ---- commands ----
 
 func taskCmd() *cobra.Command {
-	task := &cobra.Command{Use: "task", Short: "Create, claim, and settle tasks (profile yak.p2.tasks)"}
+	task := &cobra.Command{Use: "task", Short: "Find, create, and finish tasks"}
 
-	create := boardCmd("create CHANNEL", "Create a task with a new thread (text from --text or stdin)", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string, c *yak.Client, b string) error {
-		title, _ := cmd.Flags().GetString("title")
-		text, err := textArg(cmd)
+	create := boardCmd("create CHANNEL [TEXT]", "Create a task from a brief", cobra.RangeArgs(1, 2), func(cmd *cobra.Command, args []string, c *yak.Client, b string) error {
+		text, err := messageBody(cmd, args[1:], "text")
+		if err != nil {
+			return err
+		}
+		title, err := messageTitle(cmd, c, text)
 		if err != nil {
 			return err
 		}
@@ -302,7 +324,7 @@ func taskCmd() *cobra.Command {
 		}
 		return printTask(t)
 	})
-	create.Flags().String("title", "", "thread and task title")
+	create.Flags().String("title", "", "task title (default: first nonblank line)")
 	create.Flags().String("text", "", "brief / root message text (- or omit to read stdin)")
 	create.Flags().StringArray("set-label", nil, "root label key=value (repeatable)")
 	assignDepFlags(create)
@@ -523,7 +545,7 @@ func taskCmd() *cobra.Command {
 		}
 	})
 
-	claim := boardCmd("claim ID", "Claim one task; prints the proof once (or writes --proof-file)", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string, c *yak.Client, b string) error {
+	claim := boardCmd("claim ID", "Claim a task and save its proof for later task commands", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string, c *yak.Client, b string) error {
 		lease, err := leaseSeconds(cmd)
 		if err != nil {
 			return err
@@ -537,8 +559,7 @@ func taskCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		pf, _ := cmd.Flags().GetString("proof-file")
-		if err := printClaim(cr, pf); err != nil {
+		if err := printClaim(cmd, c, b, cr); err != nil {
 			return err
 		}
 		return claimErr(cr)
@@ -568,8 +589,7 @@ func taskCmd() *cobra.Command {
 			}
 			return &exitErr{exitTimeout, errors.New("no work: no eligible task before the wait ended")}
 		}
-		pf, _ := cmd.Flags().GetString("proof-file")
-		if err := printClaim(cr, pf); err != nil {
+		if err := printClaim(cmd, c, b, cr); err != nil {
 			return err
 		}
 		return claimErr(cr)
@@ -580,7 +600,8 @@ func taskCmd() *cobra.Command {
 	addIdem(next)
 
 	renew := boardCmd("renew ID", "Renew your claim (claimant)", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string, c *yak.Client, b string) error {
-		proof, err := proofArg(cmd)
+		cache := taskClaimCache(c, b, args[0])
+		claim, err := proofArg(cmd, c, cache)
 		if err != nil {
 			return err
 		}
@@ -591,6 +612,11 @@ func taskCmd() *cobra.Command {
 		tc := c.Tasks(b)
 		claimID, _ := cmd.Flags().GetString("claim")
 		if claimID == "" {
+			claimID = claim.ID
+		} else if claim.ID != "" && claimID != claim.ID {
+			return &exitErr{exitClaimLost, errors.New("the saved proof belongs to another claim")}
+		}
+		if claimID == "" {
 			t, err := tc.Get(cmd.Context(), args[0])
 			if err != nil {
 				return err
@@ -600,7 +626,10 @@ func taskCmd() *cobra.Command {
 			}
 			claimID = t.CurrentClaim.ID
 		}
-		cl, err := tc.Renew(cmd.Context(), args[0], claimID, proof, lease, idemKey(cmd))
+		cl, err := tc.Renew(cmd.Context(), args[0], claimID, claim.Proof, lease, idemKey(cmd))
+		if yak.IsClaimLost(err) {
+			cache.forget(claim.Proof, claimID)
+		}
 		if err != nil {
 			return err
 		}
@@ -616,23 +645,22 @@ func taskCmd() *cobra.Command {
 	addIdem(renew)
 
 	release := boardCmd("release ID", "Give the task back (claimant)", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string, c *yak.Client, b string) error {
-		proof, err := proofArg(cmd)
+		cache := taskClaimCache(c, b, args[0])
+		claim, err := proofArg(cmd, c, cache)
 		if err != nil {
 			return err
 		}
 		reason, _ := cmd.Flags().GetString("reason")
-		t, err := c.Tasks(b).Release(cmd.Context(), args[0], proof, reason, idemKey(cmd))
-		if err != nil {
-			return err
-		}
-		return printTask(t)
+		t, err := c.Tasks(b).Release(cmd.Context(), args[0], claim.Proof, reason, idemKey(cmd))
+		return cache.settled(claim.Proof, t, err)
 	})
 	release.Flags().String("reason", "", "optional reason")
 	addProofFlag(release)
 	addIdem(release)
 
-	complete := boardCmd("complete ID", "Complete the task with a result (claimant)", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string, c *yak.Client, b string) error {
-		proof, err := proofArg(cmd)
+	complete := boardCmd("complete ID [RESULT]", "Complete the task with a result (claimant)", cobra.RangeArgs(1, 2), func(cmd *cobra.Command, args []string, c *yak.Client, b string) error {
+		cache := taskClaimCache(c, b, args[0])
+		claim, err := proofArg(cmd, c, cache)
 		if err != nil {
 			return err
 		}
@@ -641,11 +669,14 @@ func taskCmd() *cobra.Command {
 			return err
 		}
 		summary, _ := cmd.Flags().GetString("summary")
-		t, err := c.Tasks(b).Complete(cmd.Context(), args[0], proof, yak.Result{Summary: summary, Evidence: ev, Data: data}, idemKey(cmd))
-		if err != nil {
-			return err
+		if len(args) == 2 {
+			if cmd.Flags().Changed("summary") {
+				return usage("supply the result as an argument or with --summary")
+			}
+			summary = args[1]
 		}
-		return printTask(t)
+		t, err := c.Tasks(b).Complete(cmd.Context(), args[0], claim.Proof, yak.Result{Summary: summary, Evidence: ev, Data: data}, idemKey(cmd))
+		return cache.settled(claim.Proof, t, err)
 	})
 	complete.Flags().String("summary", "", "result summary")
 	addEvidenceFlags(complete)
@@ -653,7 +684,8 @@ func taskCmd() *cobra.Command {
 	addIdem(complete)
 
 	fail := boardCmd("fail ID", "Fail the task with a reason (claimant)", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string, c *yak.Client, b string) error {
-		proof, err := proofArg(cmd)
+		cache := taskClaimCache(c, b, args[0])
+		claim, err := proofArg(cmd, c, cache)
 		if err != nil {
 			return err
 		}
@@ -665,11 +697,8 @@ func taskCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		t, err := c.Tasks(b).Fail(cmd.Context(), args[0], proof, yak.FailRequest{Reason: reason, Evidence: ev, Data: data}, idemKey(cmd))
-		if err != nil {
-			return err
-		}
-		return printTask(t)
+		t, err := c.Tasks(b).Fail(cmd.Context(), args[0], claim.Proof, yak.FailRequest{Reason: reason, Evidence: ev, Data: data}, idemKey(cmd))
+		return cache.settled(claim.Proof, t, err)
 	})
 	fail.Flags().String("reason", "", "failure reason (required)")
 	addEvidenceFlags(fail)
@@ -681,19 +710,17 @@ func taskCmd() *cobra.Command {
 		if reason == "" {
 			return usage("--reason is required")
 		}
-		proof := ""
+		cache := taskClaimCache(c, b, args[0])
+		var claim cachedClaim
 		if asClaimant, _ := cmd.Flags().GetBool("claimant"); asClaimant {
 			var err error
-			if proof, err = proofArg(cmd); err != nil {
+			if claim, err = proofArg(cmd, c, cache); err != nil {
 				return err
 			}
 		}
 		rev, _ := ifRevision(cmd, false)
-		t, err := c.Tasks(b).Block(cmd.Context(), args[0], proof, reason, rev, idemKey(cmd))
-		if err != nil {
-			return err
-		}
-		return printTask(t)
+		t, err := c.Tasks(b).Block(cmd.Context(), args[0], claim.Proof, reason, rev, idemKey(cmd))
+		return cache.settled(claim.Proof, t, err)
 	})
 	block.Flags().String("reason", "", "reason (required)")
 	block.Flags().Bool("claimant", false, "block as the current claimant (sends the proof)")
@@ -979,7 +1006,7 @@ Exit codes: 0 completed, 7 no work, 9 claim lost,
 				return err
 			}
 			evidence = append(evidence, cev...)
-			c, p, err := client()
+			c, p, err := client(cmd.Context())
 			if err != nil {
 				return err
 			}

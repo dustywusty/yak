@@ -14,6 +14,7 @@ import (
 	"github.com/dustywusty/yak/internal/authz"
 	"github.com/dustywusty/yak/internal/events"
 	"github.com/dustywusty/yak/internal/ids"
+	"github.com/dustywusty/yak/internal/sqlstore"
 )
 
 func encodePageToken(n int64) string {
@@ -169,10 +170,11 @@ func (s *Service) readEventsTx(ctx context.Context, q pgx.Tx, p *Principal, boar
 	if err != nil {
 		return nil, 0, "", "", err
 	}
-	var head, retained int64
-	if err := q.QueryRow(ctx, `SELECT head_position, retained_from_position FROM board_heads WHERE board_id=$1`, boardID).Scan(&head, &retained); err != nil {
+	positions, err := (sqlstore.Tx{Tx: q}).BoardPositions(ctx, boardID)
+	if err != nil {
 		return nil, 0, "", "", err
 	}
+	head, retained := positions.Head, positions.RetainedFrom
 	qh, fp := req.Filter.Hash(), v.policy.Fingerprint()
 	var pos int64
 	switch {

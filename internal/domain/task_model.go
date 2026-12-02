@@ -446,7 +446,7 @@ func rawOrNil(b []byte) any {
 	if len(b) == 0 || string(b) == "null" {
 		return nil
 	}
-	return b
+	return json.RawMessage(b)
 }
 
 // touch records a task change at b.now (revision +1).

@@ -17,6 +17,7 @@ import (
 	"github.com/dustywusty/yak/internal/domain"
 	"github.com/dustywusty/yak/internal/httpapi"
 	"github.com/dustywusty/yak/internal/postgres"
+	"github.com/dustywusty/yak/internal/sqlstore"
 	"github.com/dustywusty/yak/internal/workers"
 )
 
@@ -58,26 +59,9 @@ func serverCmds() []*cobra.Command {
 			if v, err := postgres.CheckSchema(ctx, pool); err != nil {
 				return fmt.Errorf("schema version %d: %w", v, err)
 			}
-			cfg := domain.DefaultConfig()
-			cfg.Version = version
-			if v := yakEnv("YAK_CLAIM_LEASE_MIN_SECONDS"); v != "" {
-				n, err := strconv.Atoi(v)
-				if err != nil || n < 1 {
-					return fmt.Errorf("YAK_CLAIM_LEASE_MIN_SECONDS must be a positive integer")
-				}
-				cfg.ClaimLeaseMin = time.Duration(n) * time.Second
-			}
-			svc := domain.New(pool, cfg)
-			// Claim-proof replay keys (ADR-0004 §3): never stored in the
-			// database. YAK_CLAIM_REPLAY_KEYS is a keyring "id:base64,...";
-			// YAK_CLAIM_PROOF_KEY is a single base64 key. Without either the
-			// server advertises no claim-proof replay (CLAIM-043).
-			spec := yakEnv("YAK_CLAIM_REPLAY_KEYS")
-			if spec == "" {
-				spec = yakEnv("YAK_CLAIM_PROOF_KEY")
-			}
-			if svc.ClaimKeys, err = domain.ParseClaimKeyring(spec); err != nil {
-				return fmt.Errorf("claim replay key: %w", err)
+			svc, err := configuredService(pool)
+			if err != nil {
+				return err
 			}
 			if role == "all" || role == "worker" {
 				go workers.Run(ctx, svc, log, time.Minute)
@@ -185,7 +169,7 @@ func serverCmds() []*cobra.Command {
 		},
 	}
 	admin.AddCommand(boot, rotate)
-	return []*cobra.Command{serve, migrate, admin}
+	return []*cobra.Command{upCmd(), serve, migrate, admin}
 }
 
 func envOr(k, d string) string {
@@ -193,4 +177,30 @@ func envOr(k, d string) string {
 		return v
 	}
 	return d
+}
+
+func configuredService(pool sqlstore.Pool) (*domain.Service, error) {
+	cfg := domain.DefaultConfig()
+	cfg.Version = version
+	if v := yakEnv("YAK_CLAIM_LEASE_MIN_SECONDS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return nil, fmt.Errorf("YAK_CLAIM_LEASE_MIN_SECONDS must be a positive integer")
+		}
+		cfg.ClaimLeaseMin = time.Duration(n) * time.Second
+	}
+	svc := domain.New(pool, cfg)
+	// Claim-proof replay keys (ADR-0004 §3): never stored in the
+	// database. YAK_CLAIM_REPLAY_KEYS is a keyring "id:base64,...";
+	// YAK_CLAIM_PROOF_KEY is a single base64 key. Without either the
+	// server advertises no claim-proof replay (CLAIM-043).
+	spec := yakEnv("YAK_CLAIM_REPLAY_KEYS")
+	if spec == "" {
+		spec = yakEnv("YAK_CLAIM_PROOF_KEY")
+	}
+	var err error
+	if svc.ClaimKeys, err = domain.ParseClaimKeyring(spec); err != nil {
+		return nil, fmt.Errorf("claim replay key: %w", err)
+	}
+	return svc, nil
 }

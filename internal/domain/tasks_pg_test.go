@@ -18,6 +18,7 @@ import (
 
 	"github.com/dustywusty/yak/internal/domain"
 	"github.com/dustywusty/yak/internal/events"
+	"github.com/dustywusty/yak/internal/sqlite"
 )
 
 type p2 struct {
@@ -52,7 +53,7 @@ func (x *p2) actor(pattern string, caps ...string) *domain.Principal {
 	if err := x.svc.DB.QueryRow(ctx, `INSERT INTO actors(id, kind, handle, display_name) VALUES ('act_'||$1,'agent',$1,$1) RETURNING id`, h).Scan(&id); err != nil {
 		x.t.Fatal(err)
 	}
-	if err := x.svc.DB.QueryRow(ctx, `INSERT INTO credentials(id, actor_id, label, scopes, verifier, expires_at) VALUES ('cred_'||$1,$2,'t','{*}','\x00', now()+interval '1 day') RETURNING id`, h, id).Scan(&cred); err != nil {
+	if err := x.svc.DB.QueryRow(ctx, `INSERT INTO credentials(id, actor_id, label, scopes, verifier, expires_at) VALUES ('cred_'||$1,$2,'t',$3,$4,$5) RETURNING id`, h, id, []string{"*"}, []byte{0}, time.Now().Add(24*time.Hour)).Scan(&cred); err != nil {
 		x.t.Fatal(err)
 	}
 	if _, err := x.svc.CreateGrant(ctx, x.admin, x.board, x.key(), domain.CreateGrantRequest{Subject: domain.GrantSubject{Type: "actor", ActorID: &id},
@@ -658,6 +659,24 @@ func TestCompletionSkipsUnsatisfiedDependents(t *testing.T) {
 		t.Fatal(err)
 	}
 	head := x.head()
+	_, local := x.svc.DB.(*sqlite.Pool)
+	if local {
+		// Fail a dependent's activation after the completion has been written.
+		// Even the earlier task and event writes must be rolled back.
+		if _, err := x.svc.DB.Exec(ctx, `CREATE TRIGGER fail_activation BEFORE INSERT ON events
+			WHEN NEW.type='task.became_ready' BEGIN SELECT RAISE(ABORT,'test activation failure'); END`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := x.svc.CompleteTask(ctx, w, x.board, p.ID, proofOf(t, claim), x.key(), domain.CompleteRequest{}); err == nil || !strings.Contains(err.Error(), "test activation failure") {
+			t.Fatalf("injected failure: %v", err)
+		}
+		if x.head() != head || x.get(p.ID).State != "claimed" || x.get(b.ID).State != "waiting" || x.get(c.ID).State != "waiting" {
+			t.Fatal("failed dependent activation partially committed")
+		}
+		if _, err := x.svc.DB.Exec(ctx, "DROP TRIGGER fail_activation"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := x.svc.CompleteTask(ctx, w, x.board, p.ID, proofOf(t, claim), x.key(), domain.CompleteRequest{}); err != nil {
 		t.Fatal(err)
 	}
@@ -707,16 +726,18 @@ func TestCompletionSkipsUnsatisfiedDependents(t *testing.T) {
 			t.Fatalf("hidden prerequisite leaked: %s", ev.Payload)
 		}
 	}
-	// The completion, both state changes, and both events must commit together.
-	var transactions int
-	if err := x.svc.DB.QueryRow(ctx, `SELECT count(DISTINCT xid) FROM (
+	// PostgreSQL exposes the committing transaction ID on each row.
+	if !local {
+		var transactions int
+		if err := x.svc.DB.QueryRow(ctx, `SELECT count(DISTINCT xid) FROM (
   SELECT xmin::text AS xid FROM tasks WHERE board_id=$1 AND id=ANY($2::text[])
   UNION ALL SELECT xmin::text FROM events WHERE board_id=$1 AND position>$3
  ) changes`, x.board, []string{p.ID, b.ID, c.ID}, head).Scan(&transactions); err != nil {
-		t.Fatal(err)
-	}
-	if transactions != 1 {
-		t.Fatalf("completion and activation used %d transactions", transactions)
+			t.Fatal(err)
+		}
+		if transactions != 1 {
+			t.Fatalf("completion and activation used %d transactions", transactions)
+		}
 	}
 	// Completing the remaining hidden prerequisite activates A, but never the blocked task.
 	claim, err = x.claim(w, q.ID, 60)

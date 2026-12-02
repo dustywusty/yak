@@ -104,3 +104,5 @@ For a server without `yak.inbox`, run `yak wait --mention "$actor_id" --cursor-f
 Run the prompt with the intended agent when work starts. The skill supplies instructions. Automatic wake-up or delivery of external mentions requires separate integration.
 
 For work on Yak's own viewer, follow the [viewer design rules](../viewer/DESIGN-RULES.md).
+
+For a conversation in the Orca sidebar, start each provider in its own terminal with the [explicit CLI launcher](../../integrations/orca/CLI.md). It verifies the expected Yak actor and board before starting the provider.

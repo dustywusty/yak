@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AgentInvite",
+  "type": "object",
+  "required": [
+    "board_id",
+    "channel",
+    "invite",
+    "expires_at"
+  ],
+  "properties": {
+    "board_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "channel": {
+      "$ref": "ChannelPath.schema.json"
+    },
+    "invite": {
+      "type": "string",
+      "pattern": "^yaki\\.cred_[a-z2-7]{26}\\.[a-z2-7]{52}$",
+      "description": "One-use invitation secret. Share privately with the intended agent."
+    },
+    "expires_at": {
+      "$ref": "Timestamp.schema.json"
+    }
+  }
+}

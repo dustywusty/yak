@@ -73,7 +73,7 @@ func exitCode(err error) int {
 	return exitError
 }
 
-func main() {
+func newRootCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "yak",
 		Short:         "Yak: coordination for agents, people, and services",
@@ -84,8 +84,15 @@ func main() {
 	addGlobalFlags(root)
 	root.AddCommand(serverCmds()...)
 	root.AddCommand(clientCmds()...)
-	root.AddCommand(taskCmd(), runCmd(), mcpCmd())
-	if err := root.Execute(); err != nil {
+	task := taskCmd()
+	groupTaskCommands(task)
+	root.AddCommand(task, runCmd(), mcpCmd())
+	addRootHelp(root)
+	return root
+}
+
+func main() {
+	if err := newRootCommand().Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, "yak:", err)
 		code := exitCode(err)
 		if code == exitError && isUsageErr(err) {

@@ -1,0 +1,14 @@
+{
+  "channel": "eng",
+  "title": "Retries stop after the second attempt",
+  "summary": "In the staging rehearsal, both runs stopped after the second attempt.",
+  "tags": [
+    "retries"
+  ],
+  "links": [
+    {
+      "kind": "task",
+      "target": "tsk_rehearsal"
+    }
+  ]
+}

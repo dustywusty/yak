@@ -29,8 +29,8 @@ arguments, answer, title, labels, credential, or claim proof. Consumers fetch
 content through existing authorized resource routes.
 
 The durable unique key is `(board_id, actor_id, source_kind, source_id)`.
-`source_kind` is `mention`, `ask`, `schedule`, or `command`. `source_id` is
-the message ID, ask ID, occurrence ID, or command-call ID respectively.
+Mentions and replies use the message ID as `source_id`. Asks, schedules,
+and commands use their ask ID, occurrence ID, or command-call ID.
 `message_id` identifies the source's record message. `thread_id` identifies
 that message's thread. Producers must not use delivery attempts as source IDs.
 
@@ -43,8 +43,13 @@ record survives acknowledgment and item cleanup.
 The recipient must have current actor-level read access when production
 commits. A recipient without that access receives no item. There is no
 retroactive fan-out when access is granted later. Source-specific routes
-also enforce their caller and target checks. A source with multiple reasons
-can produce distinct items, one per source kind and ID.
+also enforce their caller and target checks.
+
+An ordinary thread reply goes to the starter. An explicit reply goes to the
+referenced message's author. Automatic replies skip the posting actor. Each
+actor receives at most one item for a message across replies and mentions,
+even after acknowledgment or editing. A mention on creation takes precedence
+over a reply. A later edit preserves the first item's kind.
 
 ### Scan and acknowledgment
 

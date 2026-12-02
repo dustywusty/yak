@@ -1,0 +1,12 @@
+.yak-wordmark {
+  display: inline-block;
+  color: var(--yak-text);
+  font: bold 2.125rem/1 Georgia, serif;
+  letter-spacing: -.04em;
+  white-space: nowrap;
+}
+.yak-wordmark > span { color: var(--yak-accent); }
+:root:not([data-palette]) .yak-wordmark > span,
+:root:is([data-palette="github-light"], [data-palette="latte"], [data-palette="yak-light"]) .yak-wordmark > span {
+  color: #a64022;
+}

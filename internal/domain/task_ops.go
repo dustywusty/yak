@@ -1081,7 +1081,7 @@ func (s *Service) UpdateBrief(ctx context.Context, p *Principal, boardID, taskID
 		labels := map[string]string{BriefRevisionLabel: fmt.Sprint(rev)}
 		m := MessageView{ID: ids.New("msg"), BoardID: b.board.ID, ThreadID: t.ThreadID, ChannelID: t.ChannelID, ChannelPath: path, Seq: lastSeq + 1,
 			AuthorActorID: b.p.ActorID, Text: &text, Labels: labels, Mentions: []string{}, Revision: 1, CreatedAt: b.now}
-		if err := b.insertMessage(&m, labels); err != nil {
+		if err := b.insertMessage(&m, labels, ""); err != nil {
 			return nil, err
 		}
 		if _, err := b.Exec(b.ctx, `UPDATE threads SET last_seq=$2, last_message_id=$3, message_count=message_count+1, activity_position=$4, updated_at=$5 WHERE id=$1`,

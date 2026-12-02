@@ -9,8 +9,9 @@ import (
 
 	"github.com/dustywusty/yak/internal/authz"
 	"github.com/dustywusty/yak/internal/ids"
+	"github.com/dustywusty/yak/internal/sqlstore"
+	"github.com/dustywusty/yak/internal/storage"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // InboxItem is a durable reference, never a copy of protected source content.
@@ -50,10 +51,14 @@ type InboxAck struct {
 	AcknowledgedAt time.Time `json:"acknowledged_at"`
 }
 
-// enqueueInbox is the shared producer interface for mentions and future P3
-// sources. The source message and the inbox obligation commit in this btx.
-func (b *btx) enqueueInbox(m *MessageView, kind, sourceID string, recipients []string) error {
-	recipients = sortedUnique(recipients)
+// Mentions and replies share one durable delivery per recipient and message.
+func (b *btx) enqueueMessageInbox(m *MessageView, replyRecipient string) error {
+	recipients := m.Mentions // resolveMentions returns unique actor IDs in lock order.
+	replyOnly := replyRecipient != "" && replyRecipient != m.AuthorActorID && !slices.Contains(recipients, replyRecipient)
+	if replyOnly {
+		recipients = append(slices.Clone(recipients), replyRecipient)
+		slices.Sort(recipients)
+	}
 	for _, actorID := range recipients {
 		other := &Principal{ActorID: actorID, Scopes: []string{authz.AllScopes}}
 		pol, _, err := b.s.loadPolicy(b.ctx, b, other, &b.board)
@@ -77,9 +82,14 @@ func (b *btx) enqueueInbox(m *MessageView, kind, sourceID string, recipients []s
 		if err := b.QueryRow(b.ctx, `SELECT head_position FROM actor_inboxes WHERE board_id=$1 AND actor_id=$2 FOR UPDATE`, b.board.ID, actorID).Scan(&head); err != nil {
 			return err
 		}
+		kind := "mention"
+		if replyOnly && actorID == replyRecipient {
+			kind = "reply"
+		}
 		tag, err := b.Exec(b.ctx, `INSERT INTO inbox_items(id,board_id,actor_id,position,source_kind,source_id,message_id,thread_id,created_at)
-   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(board_id,actor_id,source_kind,source_id) DO NOTHING`,
-			ids.New("inb"), b.board.ID, actorID, head+1, kind, sourceID, m.ID, m.ThreadID, b.now)
+   VALUES($1,$2,$3,$4,$5,$6,$6,$7,$8)
+   ON CONFLICT(board_id,actor_id,message_id) WHERE source_kind IN ('mention','reply') DO NOTHING`,
+			ids.New("inb"), b.board.ID, actorID, head+1, kind, m.ID, m.ThreadID, b.now)
 		if err != nil {
 			return err
 		}
@@ -183,13 +193,12 @@ func (s *Service) ReadInbox(ctx context.Context, p *Principal, boardID string, r
 }
 
 // A concurrent reader can issue the same boundary after our repeatable-read
-// snapshot. PostgreSQL then returns 40001. Retry the entire snapshot, never
-// just the receipt write, so authorization, counts and projection stay aligned.
+// snapshot. Retry the entire snapshot on conflict so authorization, counts
+// and projection stay aligned.
 func (s *Service) readInboxOnce(ctx context.Context, p *Principal, boardID string, req ReadInboxRequest) (*InboxPage, string, string, error) {
 	for attempt := 0; ; attempt++ {
 		page, fp, epoch, err := s.readInboxSnapshot(ctx, p, boardID, req)
-		var pgerr *pgconn.PgError
-		if err == nil || !errors.As(err, &pgerr) || pgerr.Code != "40001" || attempt >= 3 {
+		if !errors.Is(err, storage.ErrSnapshotConflict) || attempt >= 3 {
 			return page, fp, epoch, err
 		}
 		if err := ctx.Err(); err != nil {
@@ -199,7 +208,7 @@ func (s *Service) readInboxOnce(ctx context.Context, p *Principal, boardID strin
 }
 
 func (s *Service) readInboxSnapshot(ctx context.Context, p *Principal, boardID string, req ReadInboxRequest) (page *InboxPage, fp, epoch string, err error) {
-	err = pgx.BeginTxFunc(ctx, s.DB, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+	err = (sqlstore.Database{Pool: s.DB}).WithSnapshot(ctx, func(tx sqlstore.Tx) error {
 		if err := inboxReadScope(p); err != nil {
 			return err
 		}
@@ -268,14 +277,9 @@ func (s *Service) readInboxSnapshot(ctx context.Context, p *Principal, boardID s
 		page.CaughtUp = pos >= head
 		// One durable random token per examined boundary/policy avoids creating
 		// another receipt on every polling tick while preserving issued-only ack.
-		var token string
-		e = tx.QueryRow(ctx, `SELECT token FROM inbox_cursors WHERE board_id=$1 AND actor_id=$2 AND position=$3 AND history_epoch=$4 AND policy_fingerprint=$5`, boardID, p.ActorID, pos, epoch, fp).Scan(&token)
-		if errors.Is(e, pgx.ErrNoRows) {
-			token = "i1." + ids.New("cur")
-			e = tx.QueryRow(ctx, `INSERT INTO inbox_cursors(token,board_id,actor_id,position,history_epoch,policy_fingerprint)
-          VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(board_id,actor_id,position,history_epoch,policy_fingerprint)
-          DO UPDATE SET token=inbox_cursors.token RETURNING token`, token, boardID, p.ActorID, pos, epoch, fp).Scan(&token)
-		}
+		token, e := tx.IssueInboxCursor(ctx, storage.InboxBoundary{
+			BoardID: boardID, ActorID: p.ActorID, Position: pos, HistoryEpoch: epoch, PolicyFingerprint: fp,
+		})
 		if e != nil {
 			return e
 		}

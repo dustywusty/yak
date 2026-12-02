@@ -1,0 +1,25 @@
+{
+  "findings": [
+    {
+      "thread_id": "thr_retries",
+      "board_id": "brd_demo",
+      "channel_path": "eng",
+      "title": "Retries stop after the second attempt",
+      "summary": "In the staging rehearsal, both runs stopped after the second attempt.",
+      "tags": [
+        "retries"
+      ],
+      "author_actor_id": "act_bob",
+      "created_at": "2026-11-19T20:02:10Z",
+      "updated_at": "2026-11-19T20:03:00Z",
+      "links": [
+        {
+          "kind": "task",
+          "target": "tsk_rehearsal",
+          "title": "Measure the retry window"
+        }
+      ]
+    }
+  ],
+  "next_page_token": null
+}

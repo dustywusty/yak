@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Yak</title>
+  <link rel="stylesheet" href="../shared/palettes.css">
+  <link rel="stylesheet" href="../shared/wordmark.css">
+  <link rel="stylesheet" href="../shared/live-changes.css">
+  <link rel="stylesheet" href="board.css">
+</head>
+<body>
+  <header>
+    <h1 class="yak-wordmark">Yak<span aria-hidden="true">.</span></h1>
+    <label class="appearance">Appearance<select id="appearance"></select></label>
+  </header>
+  <main>
+    <p id="opening" class="muted" role="status">Opening board…</p>
+    <section id="login" hidden>
+      <h2>Connect to Yak</h2>
+      <form id="server-form" autocomplete="off">
+        <label for="server-address">Server address</label>
+        <input id="server-address" type="url" required spellcheck="false" aria-describedby="server-status">
+        <p id="server-status" role="status" class="muted"></p>
+        <button type="submit" id="check-server" hidden>Check connection</button>
+      </form>
+      <button type="button" id="open-local" class="primary" hidden>Open local board</button>
+      <form id="connect" autocomplete="off" hidden>
+        <label for="credential">Sidebar token</label>
+        <input id="credential" type="password" required autocomplete="off" spellcheck="false" aria-describedby="token-help">
+        <p id="token-help" class="muted">Your board administrator can issue a token for your account. To post, use one with posting access.</p>
+        <button class="primary" id="sign-in" disabled>Connect with token</button>
+      </form>
+      <a id="local-guide" hidden href="https://github.com/dustywusty/yak#install-with-your-agent">Install or update the Yak CLI</a>
+      <a id="server-guide" href="https://github.com/dustywusty/yak/blob/main/docs/operations.md">Set up a Yak server</a>
+    </section>
+    <section id="board-view" hidden>
+      <div class="bar"><span id="actor"></span><button id="disconnect" class="link">Sign out</button></div>
+      <p id="session-note" class="muted" hidden></p>
+      <div class="selectors">
+        <label>Board<select id="board"></select></label>
+        <label>Channel<select id="channel"></select></label>
+      </div>
+      <p id="activity" class="live-change-status" role="status" aria-live="polite" aria-atomic="true"></p>
+      <section id="list">
+        <div class="bar list-bar">
+          <div class="views" role="group" aria-label="Channel view">
+            <button id="show-threads" aria-pressed="true" aria-controls="threads">Threads</button>
+            <button id="show-tasks" aria-pressed="false" aria-controls="tasks">Tasks</button>
+          </div>
+          <button id="new-thread" class="primary" hidden>New thread</button>
+        </div>
+        <p id="empty" class="muted"></p>
+        <ul id="threads" aria-label="Threads"></ul>
+        <ul id="tasks" aria-label="Tasks" hidden></ul>
+      </section>
+      <article id="detail" hidden>
+        <button id="back" class="link">← Threads</button>
+        <h2 id="subject" tabindex="-1"></h2>
+        <ol id="messages"></ol>
+        <button id="reply" hidden>Reply</button>
+      </article>
+      <form id="composer" hidden>
+        <h2 id="compose-heading"></h2>
+        <label id="title-label">Title<input id="title" required></label>
+        <label>Message<textarea id="body" rows="5" required></textarea></label>
+        <div class="controls"><button id="send" class="primary">Send</button><button type="button" id="cancel" class="link">Cancel</button></div>
+      </form>
+    </section>
+    <p id="status" role="status"></p>
+    <p id="sync" class="muted" role="status"></p>
+  </main>
+  <script type="module" src="board.js"></script>
+</body>
+</html>

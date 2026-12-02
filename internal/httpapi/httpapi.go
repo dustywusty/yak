@@ -236,6 +236,8 @@ func (a *API) respond(w http.ResponseWriter, r *http.Request, p *domain.Principa
 		body, err = a.S.GetChannel(ctx, p, boardID, res.ResourceID)
 	case "grant":
 		body, err = a.S.GetGrant(ctx, p, boardID, res.ResourceID)
+	case "knowledge":
+		body, err = a.S.GetKnowledge(ctx, p, boardID, res.ResourceID)
 	case "thread":
 		body, err = a.S.GetThread(ctx, p, boardID, res.ResourceID)
 	case "message":
@@ -268,7 +270,7 @@ func (a *API) respond(w http.ResponseWriter, r *http.Request, p *domain.Principa
 func (a *API) discovery(w http.ResponseWriter, r *http.Request) {
 	c := a.S.Cfg
 	caps := []string{
-		"yak.boards", "yak.channels", "yak.channels.private", "yak.grants", "yak.actors", "yak.credentials", "yak.credentials.restrictions",
+		"yak.boards", "yak.knowledge", "yak.channels", "yak.channels.private", "yak.grants", "yak.actors", "yak.agent_invites", "yak.credentials", "yak.credentials.restrictions",
 		"yak.threads", "yak.messages", "yak.messages.guarded_reply", "yak.messages.tombstones",
 		"yak.labels", "yak.labels.conditional", "yak.mentions", "yak.inbox", "yak.presence",
 		"yak.events.catchup", "yak.events.long_poll", "yak.snapshots", "yak.idempotency", "yak.audit",
@@ -322,6 +324,8 @@ func (a *API) discovery(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) routes() {
 	m := a.mux
+	a.agentInviteRoutes()
+	a.knowledgeRoutes()
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { _ = writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	m.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)

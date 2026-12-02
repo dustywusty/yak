@@ -64,13 +64,42 @@ const FAKE = () => {
   threads.find((t) => t.id === 'thr_review').labels.kind = 'review';
   threads.find((t) => t.id === 'thr_deploy').labels.needs = 'owner';
   const T = window.__fake = { channels: ['ops', 'ops/deploy', 'review', 'activity'], queue: [], calls: {}, posts: 0, deletes: 0, slowSnapshot: 0, resync: false, tasks, disconnected: false, taskReads: 0, holdTask: null, heldTasks: [] };
+  T.joinActor = (id, name) => actors.push(actor(id, name, 'agent'));
+  // An opt-in conversation fixture for the Chat gallery, served by the same
+  // in-page API as the regression board. Production bundles contain no fixtures.
+  if (new URLSearchParams(location.search).get('sample') === 'chat') {
+    T.channels.push('release');
+    const conversation = (id, title, lines, minutes) => {
+      const t = thread(id, 'release', title, {}, lines.length);
+      t.created_by_actor_id = lines[0][0];
+      t.created_at = iso(-minutes * 60000);
+      t.updated_at = iso(-(minutes - lines.length + 1) * 60000);
+      threads.push(t);
+      lines.forEach(([author, text], i) => {
+        const m = msg(id + '_m' + (i + 1), id, 'release', i + 1, text);
+        Object.assign(m, { author_actor_id: author, created_at: iso(-(minutes - i) * 60000) });
+        msgs.push(m);
+      });
+    };
+    conversation('thr_release_notes', 'Release notes are ready for review', [
+      ['act_alice', 'I added the SQLite quickstart and the new task map. Can someone check the install steps on a clean machine?'],
+      ['act_bot', 'I’ll take Linux and report back here.'],
+    ], 42);
+    conversation('thr_release_check', 'Linux install checks passed', [
+      ['act_bot', 'The board opened in #general on a fresh install. I posted a thread and confirmed it survived a restart.'],
+      ['act_alice', 'Thanks. I’ll add that result to the release checklist.'],
+    ], 25);
+    conversation('thr_release_mobile', 'One last mobile check', [
+      ['act_bot_b', 'I’m checking the phone layout now. I’ll post the screenshots in this thread.'],
+    ], 9);
+  }
   const boards = ['demo', 'Release planning'].map((name, i) => ({ id: i ? 'brd_planning' : B, name, owner_actor_id: 'act_alice', revision: 1, policy_revision: 1, created_at: iso(-9e6), updated_at: iso(-9e6), caller_is_board_admin: false }));
   const json = (body, status = 200) => new Response(body == null ? null : JSON.stringify(body), { status, headers: { 'Content-Type': status >= 400 ? 'application/problem+json' : 'application/json' } });
   const count = (k) => { T.calls[k] = (T.calls[k] || 0) + 1; };
   window.fetch = async (url, opts = {}) => {
     const u = new URL(url, location.href), p = u.pathname, m = opts.method || 'GET';
     if (opts.signal?.aborted) throw new DOMException('aborted', 'AbortError'); // as the real fetch does
-    if (p === '/v1/server') return new Response(JSON.stringify({ limits: { max_page_size: 200, max_wait_ms: 30000 } }), { headers: { Date: new Date().toUTCString() } });
+    if (p === '/v1/server') return new Response(JSON.stringify({ capabilities: sessionStorage.getItem('older-demo') ? [] : ['yak.knowledge'], limits: { max_page_size: 200, max_wait_ms: 30000 } }), { headers: { Date: new Date().toUTCString() } });
     if (!/^Bearer yak\.test\.token$/.test(opts.headers?.Authorization || '')) return json({ code: 'unauthenticated', status: 401, detail: 'no token' }, 401);
     count(`${m} ${p.replace(B, 'B').replace(/snp_\w+/, 'S')}`);
     if (p === '/v1/me') return json({ actor: actors[2], credential: { id: 'cred_v', actor_id: 'act_view', scopes: ['read'], board_ids: boards.map((b) => b.id) } });
@@ -88,6 +117,33 @@ const FAKE = () => {
         return json({ events: [], next_cursor: 'c1.planning', caught_up: true, timed_out: true });
       }
     }
+    if (/\/knowledge(?:\/|$)/.test(p)) {
+      const f = { board_id: B, channel_path: 'ops', thread_id: 'thr_ops', title: 'Storage retry evidence',
+        summary: 'Retry a dropped receipt with its original key.', author_actor_id: 'act_bot', created_at: iso(-9000), updated_at: iso(-8000),
+        tags: ['storage', 'retry'], links: [
+          { kind: 'task', target: 'task_review', title: 'Review the browser changes' },
+          { kind: 'message', target: 'thr_ops_m2', title: 'Ops reply' },
+          { kind: 'finding', target: 'thr_review', title: 'Storage guide' },
+          { kind: 'channel', target: 'ops' }, { kind: 'url', target: 'https://example.org/receipts' },
+        ] };
+      const other = { ...f, thread_id: 'thr_review', title: 'Storage guide', summary: 'Disk layout.', tags: ['storage'], links: [] };
+      const page = u.searchParams.get('page_token');
+      if (p.endsWith('/knowledge')) {
+        const query = u.searchParams;
+        T.knowledgeQuery = Object.fromEntries(query);
+        T.knowledgeTags = query.getAll('tag');
+        if (query.get('q') === 'sparse') return json({ findings: page ? [other] : [], next_page_token: page ? null : 'sparse +/' });
+        const matching = [f, other].filter(x =>
+          (!query.get('q') || (x.title + ' ' + x.summary).toLowerCase().includes(query.get('q').toLowerCase())) &&
+          T.knowledgeTags.every(t => x.tags.includes(t)) && (!query.get('channel') || x.channel_path === query.get('channel')) &&
+          (!query.get('target') || x.links.some(l => l.target === query.get('target') && l.kind === query.get('target_kind'))));
+        return json({ findings: page ? matching.slice(1) : matching.slice(0, 1), next_page_token: !page && matching.length > 1 ? 'k +/page' : null });
+      }
+      const finding = [f, other].find(x => p.endsWith('/' + x.thread_id));
+      if (!finding) return json({ detail: 'private fixture error' }, 404);
+      return json({ finding, messages: page ? [msgs[1]] : [msgs[0]], next_page_token: page ? null : 'r +/page' });
+    }
+    if (p.endsWith('/messages/thr_ops_m2')) return json(msgs[1]);
     if (p.endsWith('/actors')) return json({ actors });
     if (p.endsWith('/channels')) return json({ channels: T.channels.map(chan) });
     if (p.endsWith('/snapshots') && m === 'POST') { T.posts++; return json({ id: `snp_${T.posts}`, board_id: B, item_count: 7, created_at: iso(0), expires_at: iso(6e5) }, 201); }
@@ -272,6 +328,220 @@ async function chatKey(key, code, modifiers = 0) {
   await cmd('Input.dispatchKeyEvent', { ...event, type: 'keyUp' });
 }
 
+async function selectTheme(theme) {
+  await ev(`{
+    const select = document.getElementById('color-theme');
+    select.value = ${JSON.stringify(theme)};
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  }`);
+}
+
+async function checkLiveChanges(until) {
+  await cmd('Page.navigate', { url: ORIGIN + '/index.html?live-updates#/board?b=brd_test' });
+  await until("!!document.querySelector('.w-card')");
+  const caption = "document.querySelector('#board-change').textContent";
+  check('Initial snapshot has no recent changes', await ev(`!${caption} && !document.querySelector('[data-yak-recent]')`));
+
+  await ev(`window.__fake.joinActor('act_new', 'river');
+    window.__taskEvent('task_review',{state:'completed'},'task.completed');
+    window.__fake.queue.at(-1).actor_id='act_new';`);
+  const lane = ".w-card[data-live-task=task_review]";
+  await until(`document.querySelector('${lane}[data-yak-recent]') && ${caption}.includes('completed')`);
+  check('Completion marks the moved card and names the task', await ev(`
+    document.querySelector('${lane}').textContent.includes('Review the browser changes') &&
+    ${caption}.includes('Review the browser changes') && !document.querySelector('.w-card[data-live-task=task_work][data-yak-recent]')`));
+  await until(`${caption}.includes('@river completed')`);
+  check('An agent joining after the snapshot appears by name on its first event', true);
+  await until("!document.querySelector('[data-yak-recent]')");
+  check('Completion caption remains after the single highlight', await ev(`${caption}.includes('completed')`));
+
+  await cmd('Emulation.setEmulatedMedia', {features: [{name:'prefers-reduced-motion', value:'reduce'}]});
+  await go('#/b/brd_test?ch=ops&t=thr_ops');
+  await ev("window.__fake.queue.push(window.__msgEvent('live-reply', 'New evidence arrived.', 'store'))");
+  const reply = "[data-live-message=live-reply]";
+  await until(`document.querySelector('${reply}[data-yak-recent]') && ${caption}.includes('@bot-a')`);
+  check('Reduced motion shows a still reply cue with readable attribution', await ev(`
+    document.querySelector('${reply}').getAnimations().length === 0 &&
+    getComputedStyle(document.querySelector('${reply}')).backgroundColor !== 'rgba(0, 0, 0, 0)' &&
+    document.querySelector('${reply}').textContent.includes('New evidence arrived.') && ${caption}.includes('replied')`));
+  await cmd('Emulation.setEmulatedMedia', {features: []});
+
+  await go('#/map?b=brd_test');
+  await ev("window.__taskEvent('task_work',{state:'completed',current_claim:null},'task.completed')");
+  await until(`${caption}.includes('completed') && !document.querySelector('[data-id=task_work]')`);
+  check('Filtered Map still names the completed task', await ev(`${caption}.includes('Build the viewer bundle')`));
+
+  await go('#/forum?b=brd_test&ch=ops');
+  await ev("window.__fake.queue.push(window.__msgEvent('live-forum', 'Another reply.', 'store'))");
+  await until("!!document.querySelector('.f-summary[data-live-thread=thr_ops][data-yak-recent]')");
+  await go('#/knowledge?b=brd_test');
+  await until("!!document.querySelector('.k-result')");
+  await ev("window.__fake.queue.push(window.__msgEvent('live-finding', 'Additional evidence.', 'store'))");
+  await until("!!document.querySelector('.k-index [data-live-thread=thr_ops][data-yak-recent]')");
+  await go('#/map?b=brd_planning');
+  check('Switching boards clears prior activity', await ev(`!${caption} && !document.querySelector('[data-yak-recent]')`));
+}
+
+async function checkKnowledge(until) {
+  const base = '#/knowledge?b=brd_test';
+  const find = text => `[...document.querySelectorAll('.k-page a,.k-page button')].find(e => e.textContent === ${JSON.stringify(text)})`;
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1140, height: 860, deviceScaleFactor: 1, mobile: false });
+  await go('#/b/brd_test?ch=ops');
+  await ev("document.querySelector('.t-views [data-control=knowledge]').click()");
+  await until("document.querySelector('.k-title')?.textContent==='Storage retry evidence'");
+  check('Restored read-only session opens attributed findings without writing controls', await ev(`
+    location.hash==='${base}' && document.querySelector('.k-byline').textContent.includes('@bot-a') &&
+    !!document.querySelector('.k-byline time') && !${find('New finding')} && !${find('Add references')} &&
+    document.querySelector('#knowledge-nav').getAttribute('aria-current')==='page'`));
+  await ev(find('More findings') + '.click()');
+  await until("document.querySelectorAll('.k-result').length===2");
+  await ev(find('More posts') + '.click()');
+  await until("document.querySelector('.k-reply p')?.textContent==='ops reply'");
+  const reads = await ev("window.__fake.calls['GET /v1/boards/B/knowledge']");
+  await ev("document.querySelector('.k-sources a').focus(); window.__fake.queue.push(window.__msgEvent('knowledge-update', 'New reply', 'store'))");
+  await until(`window.__fake.calls['GET /v1/boards/B/knowledge']>=${reads + 2} && document.querySelectorAll('.k-result').length===2 && document.querySelector('.k-reply p')?.textContent==='ops reply'`);
+  check('Live changes keep expanded pages and source focus', await ev("document.activeElement===document.querySelector('.k-sources a')"));
+  check('Desktop Search button fits on one line', await ev("document.querySelector('.k-search button').getBoundingClientRect().height < 44"));
+  check('Reference types open their own destinations and external links carry no referrer', await ev(`
+    ${find('Review the browser changes')}.hash.includes('section=task') &&
+    ${find('Storage guide')}.hash.includes('finding=thr_review') &&
+    ${find('https://example.org/receipts')}.rel.includes('noreferrer')`));
+  await ev(`document.querySelector('.k-reader [aria-label="Filter by tag storage"]').click()`);
+  await until(`window.__fake.knowledgeTags.join()==='storage' && !!document.querySelector('.k-reader [aria-label="Filter by tag retry"]')`);
+  await ev(`document.querySelector('.k-reader [aria-label="Filter by tag retry"]').click()`);
+  await until("window.__fake.knowledgeTags.join()==='storage,retry'");
+  await ev("const search=document.querySelector('.k-search input');search.value='dropped receipt';search.focus()");
+  await chatKey('Enter', 13);
+  await until("window.__fake.knowledgeQuery.q==='dropped receipt' && !!document.querySelector('.k-title')");
+  check('Keyboard search preserves both selected tags in the shareable URL', await ev("window.__fake.knowledgeTags.length===2 && location.hash.includes('q=dropped+receipt')"));
+  await go(base + '&q=sparse');
+  await until("document.querySelector('.k-index')?.textContent.includes('No matches on this page.')");
+  await ev(find('More findings') + '.click()');
+  await until("document.querySelector('.k-title')?.textContent==='Storage guide'");
+  check('Search continues past an empty page and opens its first match', await ev("document.querySelectorAll('.k-result').length===1"));
+  await go(base + '&finding=unavailable');
+  await until("document.querySelector('.k-reader')?.textContent.includes('Finding unavailable.')");
+  check('Denied detail contains no private error or stale summary', await ev("!document.querySelector('.k-reader').textContent.includes('private') && !document.querySelector('.k-title')"));
+  await ev('window.__fake.partial=true');
+  await go(base + '&finding=thr_ops');
+  await until("!!document.querySelector('.k-title')");
+  // Recreate the partial snapshot to exercise the click-time authorized message lookup.
+  await go('#/boards');
+  await go(base + '&finding=thr_ops');
+  await until("!!document.querySelector('.k-title')");
+  await ev(find('Ops reply') + '.click()');
+  await until("document.activeElement.id==='forum-thr_ops_m2'");
+  check('Cited post outside the snapshot resolves and focuses its exact message', await ev("window.__fake.calls['GET /v1/boards/B/messages/thr_ops_m2']===1 && location.hash.includes('m=thr_ops_m2')"));
+  await ev(`document.querySelector('#forum-thr_ops_m2 a[href^="#/knowledge"]').click()`);
+  await until("window.__fake.knowledgeQuery.target_kind==='message' && !!document.querySelector('.k-title')");
+  check('Individual post returns to findings citing that post', await ev("window.__fake.knowledgeQuery.target==='thr_ops_m2'"));
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 360, height: 780, deviceScaleFactor: 1, mobile: true });
+  await go(base);
+  await until("!!document.querySelector('.k-result')");
+  await ev("document.querySelector('.k-result').focus()");
+  await chatKey('Enter', 13);
+  await until("document.activeElement.className==='k-title'");
+  for (const palette of ['system','github-light','yak-light','yak-dark','latte','mocha','nord','violet-black']) {
+    await selectTheme(palette);
+    check('Phone finding fits the viewport in ' + palette, await ev("document.documentElement.scrollWidth<=innerWidth && document.querySelector('.k-reader').checkVisibility() && !document.querySelector('.k-index').checkVisibility()"));
+  }
+  check('Mobile navigation hit areas do not overlap their text', await ev(`[...document.querySelectorAll('#nav a')].filter(a=>a.checkVisibility()).every(a => {
+    const range = document.createRange();
+    range.selectNodeContents(a);
+    return range.getBoundingClientRect().right <= a.getBoundingClientRect().right + 1;
+  })`));
+  await ev(find('Back to findings') + '.click()');
+  await until("document.activeElement===document.querySelector('.k-index h2')");
+  await go(base + '&q=missing');
+  await until("document.querySelector('.k-index')?.textContent.includes('No findings match')");
+  check('Empty filtered index offers recovery', await ev(`!!${find('Clear filters')}`));
+  await ev("sessionStorage.setItem('older-demo','1');window.__knowledgeLeaving=true");
+  await cmd('Page.reload');
+  await until("!window.__knowledgeLeaving && document.querySelector('#skin h1')?.textContent==='Knowledge unavailable'");
+  check('Older servers hide Knowledge and offer Chat on a direct link', await ev("document.querySelector('#knowledge-nav').hidden && !!document.querySelector('#skin a[href^=\"\#/b/\"]')"));
+  await ev("sessionStorage.removeItem('older-demo');window.__knowledgeLeaving=true");
+  await cmd('Page.reload');
+  await until("!window.__knowledgeLeaving && !!document.querySelector('.k-index')");
+  await cmd('Emulation.clearDeviceMetricsOverride');
+}
+async function checkAppearance(until) {
+  const themeKey = 'yak-color-theme';
+  const read = () => ev("document.documentElement.dataset.palette");
+  async function reloadWith(preference) {
+    await ev('window.__leavingAppearanceDocument = true');
+    await cmd('Page.reload');
+    await until(`!window.__leavingAppearanceDocument && document.querySelector('#color-theme')?.value === '${preference}'`);
+  }
+  const setMedia = value => cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] });
+  await go('#/b/brd_test?ch=ops');
+  const options = await ev("Array.from(document.querySelector('#color-theme').options, o => o.text)");
+  check('One named Appearance picker offers System and the seven shared palettes',
+    options.join('|') === 'System|Yak Light|Yak Dark|GitHub Light|Catppuccin Latte|Nord|Catppuccin Mocha|Violet Black' &&
+    await ev("document.querySelectorAll('#color-theme').length === 1 && document.querySelector('#color-theme').labels[0].id === 'appearance'"));
+  const tree = (await cmd('Accessibility.getFullAXTree')).result.nodes;
+  check('Assistive technology identifies the native Appearance combobox',
+    tree.some(node => node.role.value === 'combobox' && node.name?.value === 'Appearance'));
+  await selectTheme('system');
+  for (const [media, palette] of [['light', 'github-light'], ['dark', 'nord']]) {
+    await setMedia(media);
+    await until(`document.documentElement.dataset.palette === '${palette}'`);
+    check('System follows ' + media + ' appearance live', await ev("document.querySelector('#color-theme').value === 'system'"));
+  }
+  await ev("document.querySelector('#color-theme').focus(); window.__roomNode = document.querySelector('.t-scroll')");
+  await selectTheme('latte');
+  await setMedia('light');
+  check('Selecting Appearance preserves route, focus and existing Chat DOM', await read() === 'latte' && await ev(`
+    document.activeElement.id === 'color-theme' && window.__roomNode === document.querySelector('.t-scroll') &&
+    location.hash === '#/b/brd_test?ch=ops' && localStorage.getItem('${themeKey}') === 'latte'`));
+  const routes = [
+    ['#/b/brd_test?v=activity', '#term .t-app', '--yak-bg'],
+    ['#/b/brd_test?v=mentions', '#term .t-head', '--yak-panel'],
+    ['#/board?b=brd_test', '.w-card', '--yak-raised'],
+    ['#/map?b=brd_test', '.map-task-node', '--yak-panel'],
+    ['#/forum?b=brd_test', '.f-directory', '--yak-panel'],
+    ['#/boards', '#boards', '--yak-panel'],
+  ];
+  for (const [route, selector, token] of routes) {
+    await go(route);
+    await until(`!!document.querySelector('${selector}')`);
+    await selectTheme('violet-black');
+    const matches = await ev(`(() => {
+      const node = document.querySelector('${selector}');
+      const probe = document.createElement('span');
+      probe.style.color = 'var(${token})';
+      document.body.append(probe);
+      const same = getComputedStyle(node).backgroundColor === getComputedStyle(probe).color;
+      probe.remove();
+      const picker = document.querySelector('#color-theme').getBoundingClientRect();
+      return same && getComputedStyle(node).colorScheme === 'dark' && picker.width > 0 && picker.right <= innerWidth && picker.bottom <= innerHeight;
+    })()`);
+    check(route + ' renders its shared surface and visible phone picker', matches);
+    await selectTheme('latte');
+  }
+  await selectTheme('violet-black');
+  await reloadWith('violet-black');
+  check('A reload restores Violet Black on the board picker', await read() === 'violet-black');
+  for (const value of ['light', 'dark']) {
+    await ev(`localStorage.removeItem('${themeKey}'); localStorage.setItem('yak-viewer-theme', JSON.stringify('${value}'))`);
+    await reloadWith('yak-' + value);
+    check('Migrates stored Yak ' + value + ' preference on reload', await ev(`
+      localStorage.getItem('${themeKey}') === 'yak-${value}' && !localStorage.getItem('yak-viewer-theme')`));
+  }
+  await ev(`localStorage.setItem('${themeKey}', 'unrecognized')`);
+  await reloadWith('system');
+  const script = await cmd('Page.addScriptToEvaluateOnNewDocument', { source:
+    "Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('Blocked', 'SecurityError'); } })" });
+  try {
+    await reloadWith('system');
+    await selectTheme('nord');
+    check('Blocked browser storage keeps the picker usable in memory', await read() === 'nord');
+  } finally {
+    await cmd('Page.removeScriptToEvaluateOnNewDocument', { identifier: script.result.identifier });
+    await reloadWith('system');
+    await setMedia('light');
+  }
+}
+
 async function checkInputHints(until) {
   function luminance(rgb) {
     const [r, g, b] = rgb.map(channel => {
@@ -304,11 +574,10 @@ async function checkInputHints(until) {
   }
 
   await go('#/b/brd_test?ch=ops');
-  for (const theme of ['dark', 'light']) {
-    if (await ev("document.querySelector('.t-app').dataset.theme") !== theme) {
-      await ev("document.querySelector('[data-control=theme]').click()");
-    }
-    await until(`document.querySelector('.t-app').dataset.theme === '${theme}'`);
+  const fixedThemes = await ev("Array.from(document.querySelector('#color-theme').options, o => o.value).filter(id => id !== 'system')");
+  for (const theme of fixedThemes) {
+    await selectTheme(theme);
+    await until(`document.documentElement.dataset.palette === '${theme}'`);
     await chatKey('k', 75, 2);
     await until("document.activeElement.matches('.jump input')");
     await checkMedia('.jump input', theme + ' Chat Jump');
@@ -317,7 +586,10 @@ async function checkInputHints(until) {
   await go('#/boards');
   await ev("document.querySelector('#forget').click()");
   await until("document.activeElement.id === 'token'");
-  await checkMedia('#token', 'Connect');
+  for (const theme of fixedThemes) {
+    await selectTheme(theme);
+    await checkMedia('#token', theme + ' Connect');
+  }
   await cmd('Emulation.setEmulatedMedia', { features: [] });
 }
 
@@ -413,6 +685,29 @@ async function checkChatJump(until) {
   await until("location.hash.endsWith('?v=activity') && !document.querySelector('.jump')");
 }
 
+async function checkTaskMap(until) {
+  await cmd('Page.navigate', { url: ORIGIN + '/#/map?b=brd_test' });
+  await until("document.querySelectorAll('.map-task').length === 6");
+  check('Map groups the claim under its holder and links readable prerequisites', await ev(`
+    document.querySelector('[data-id=task_work]').closest('section').querySelector('h2').textContent.includes('@bot-a') &&
+    document.querySelector('[data-id=task_work] time') &&
+    document.querySelector('[data-id=task_wait] .map-deps a[href*="thr_deploy"]').textContent === 'Approve production rollout'`));
+  check('Map preserves the private prerequisite boundary', await ev(`
+    document.querySelector('[data-id=task_hidden] .map-deps').textContent.includes('details not visible') &&
+    !document.querySelector('[data-id=task_hidden] .map-deps a')`));
+  await ev("window.__taskEvent('task_review', {state:'completed'}, 'task.completed')");
+  await until("!document.querySelector('[data-id=task_review]') && !document.querySelector('[data-id=task_wait] a[href*=thr_review]')");
+  await ev("document.querySelector('.map-filter input').click()");
+  await until("document.querySelector('[data-id=task_review] .map-task-info').textContent.includes('completed')");
+  await ev("document.querySelector('[data-id=task_wait] .map-deps a').focus();window.__taskEvent('task_owner',{title:'Approve the draft'})");
+  await until("document.activeElement.closest('.map-deps') && document.activeElement.textContent === 'Approve the draft'");
+  await ev('document.activeElement.click()');
+  await until("document.querySelector('.t-h1')?.textContent === 'Deploy thread'");
+  check('Map follows live updates and opens the selected prerequisite discussion', true);
+  await go('#/map?b=brd_planning');
+  check('Empty map has no tasks from the previous board', await ev("document.querySelector('.map-empty h2')?.textContent === 'No tasks yet' && !document.querySelector('.map-tree')"));
+}
+
 async function checkThreadOwnership(until) {
   const thread = '#/b/brd_test?ch=ops&t=thr_ops&m=thr_ops_m2';
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -451,11 +746,11 @@ async function checkThreadOwnership(until) {
   await until("details().innerText.includes('Last known data')");
   check('Expanded ownership identifies stale data and expired claims', await ev(`
     details().innerText.includes('last reported claim') && document.querySelector('.a-counts').innerText.includes('1 to confirm')`));
-  for (const route of ['?v=activity', '?ch=ops']) {
-    await go('#/b/brd_test' + route);
-    check(`Desktop ${route} shows full ownership by default`, await ev(`
-      !toggle()?.checkVisibility() && document.querySelector('.a-freshness').checkVisibility()`));
-  }
+  await go('#/b/brd_test?v=activity');
+  check('Desktop Activity shows full ownership by default', await ev("!toggle()?.checkVisibility() && document.querySelector('.a-freshness').checkVisibility()"));
+  await go('#/b/brd_test?ch=ops');
+  check('Channels prioritize chat and retain ownership behind Show details', await ev("toggle().getAttribute('aria-expanded') === 'false' && !details().checkVisibility()"));
+
 }
 
 async function checkChatHelp(until) {
@@ -470,8 +765,8 @@ async function checkChatHelp(until) {
     const selection = await ev("document.querySelector('.t-sel').id");
     await chatKey('?', 191, 8);
     const tree = (await cmd('Accessibility.getFullAXTree')).result.nodes;
-    const named = tree.some(n => n.role?.value === 'dialog' && n.name?.value === 'Keys');
-    check(`Keys opens a named dialog at ${width}px`, named);
+    const named = tree.some(n => n.role?.value === 'dialog' && n.name?.value === 'Keyboard shortcuts');
+    check(`Keyboard shortcuts opens a named dialog at ${width}px`, named);
     if (!named) continue;
     const closeFocused = () => ev("document.activeElement.matches('.t-help button:focus-visible') && document.activeElement.textContent === 'Close'");
     check('Keyboard focus enters help on Close', await closeFocused());
@@ -489,6 +784,11 @@ async function checkChatHelp(until) {
       document.querySelector('#tm-thr_ops_m2.t-target') && document.querySelector('.t-sel').id === ${JSON.stringify(selection)}`));
   }
   await go('#/b/brd_test?ch=ops');
+  await ev("document.getElementById('chat-shortcuts').focus()");
+  await chatKey('Enter', 13);
+  await until("document.querySelector('.t-help:modal')");
+  await chatKey('Escape', 27);
+  check('The Shortcuts button regains focus when the dialog closes', await ev("document.activeElement.id === 'chat-shortcuts'"));
   await ev("document.querySelector('.t-title[data-control=\"thread:thr_ops\"]').focus()");
   await chatKey('?', 191, 8);
   await chatKey('?', 191, 8);
@@ -892,7 +1192,8 @@ try {
   await ev(`window.__taskEvent('task_owner', { updated_at: new Date().toISOString(), block: { reason: 'Changed reason' } }); 1`);
   await sleep(700);
   check('reason update keeps duration labeled as time in state', (await activity()).includes('1h 30m in blocked') && (await activity()).includes('Changed reason'), await activity());
-  await ev(`window.__taskEvent('task_work', { current_claim: { ...window.__fake.tasks[0].current_claim, id: 'clm_new', acquired_at: new Date(Date.now() - 120000).toISOString() } }, 'task.claimed'); 1`);
+  // HTTP Date is rounded to seconds. Keep the fixture inside the two-minute bucket.
+  await ev(`window.__taskEvent('task_work', { current_claim: { ...window.__fake.tasks[0].current_claim, id: 'clm_new', acquired_at: new Date(Date.now() - 125000).toISOString() } }, 'task.claimed'); 1`);
   await sleep(700);
   check('new claim uses new acquired_at', (await ev(`document.querySelector('[data-activity-task="task_work"] time').textContent`)).includes('Claim held for 2m'), await activity());
   await ev(`window.__taskEvent('task_wait', { state: 'blocked', state_changed_at: new Date().toISOString(), block: { reason: 'Check results' } }, 'task.blocked'); 1`);
@@ -1077,6 +1378,11 @@ try {
   check('navigation omits removed view and names Lanes', await ev(`![...document.querySelectorAll('a')].some(a => a.textContent === 'Dispatch') && document.querySelector('.t-sidefoot a[href^="#/board?"]')?.textContent === 'Lanes' && document.querySelector('.t-sidefoot a[href="#/boards"]')?.textContent === 'Switch board'`));
   await go('#/board?b=brd_test');
   check('Lanes route mounts separately from Chat', await ev(`!!document.querySelector('.w-cols') && document.getElementById('term').hidden && document.querySelector('.w-head h1')?.textContent === 'demo · Lanes'`));
+  check('Lanes starts with task cards in view and ownership details folded', await ev(`document.querySelector('.w-summary .a-toggle').getAttribute('aria-expanded') === 'false' && !document.getElementById('lanes-ownership-details').checkVisibility()`));
+  await ev("document.querySelector('.w-summary .a-toggle').focus()");
+  await chatKey('Enter', 13);
+  check('Opening ownership keeps keyboard focus and reveals the claims', await ev(`document.activeElement.matches('.w-summary .a-toggle[aria-expanded=true]') && document.getElementById('lanes-ownership-details').checkVisibility()`));
+  await chatKey('Enter', 13);
   await ev(`window.__taskEvent('task_work', { state:'claimed', current_claim:{id:'clm_board',actor_id:'act_bot',status:'active',acquired_at:new Date(Date.now()-482000).toISOString(),expires_at:new Date(Date.now()+120000).toISOString(),lease_seconds:300} });
     window.__taskEvent('task_second', {state:'failed',outcome:{by_actor_id:'act_bot',reason:'Tests failed',at:new Date().toISOString()}});
     window.__taskEvent('task_review', {state:'canceled',outcome:{by_actor_id:'act_alice',reason:'No longer needed',at:new Date().toISOString()}});
@@ -1228,6 +1534,10 @@ try {
   await checkChatHelp(until);
   await checkThreadOwnership(until);
   await checkChatTaskIdentity(until);
+  await checkTaskMap(until);
+  await checkKnowledge(until);
+  await checkLiveChanges(until);
+  await checkAppearance(until);
   await checkInputHints(until);
 
   const unexpected = errors.filter((e) => !e.includes('Activity feed: draw failed')); // that one is provoked above

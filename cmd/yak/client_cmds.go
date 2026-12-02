@@ -28,7 +28,7 @@ func printJSON(v any) error {
 
 // call runs one request and prints the JSON result.
 func call(cmd *cobra.Command, r yak.Request) (map[string]any, error) {
-	c, _, err := client()
+	c, _, err := client(cmd.Context())
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +60,7 @@ func addIdem(cmd *cobra.Command) {
 
 func boardCmd(use, short string, args cobra.PositionalArgs, run func(cmd *cobra.Command, args []string, c *yak.Client, board string) error) *cobra.Command {
 	return &cobra.Command{Use: use, Short: short, Args: args, RunE: func(cmd *cobra.Command, a []string) error {
-		c, p, err := client()
+		c, p, err := client(cmd.Context())
 		if err != nil {
 			return err
 		}
@@ -95,28 +95,37 @@ func parseKV(items []string) (map[string]string, error) {
 }
 
 func textArg(cmd *cobra.Command) (string, error) {
-	t, _ := cmd.Flags().GetString("text")
-	if t == "-" || (t == "" && !cmd.Flags().Changed("text")) {
+	return textFlagOrStdin(cmd, "text")
+}
+
+func textFlagOrStdin(cmd *cobra.Command, flag string) (string, error) {
+	t, _ := cmd.Flags().GetString(flag)
+	if t == "-" || (t == "" && !cmd.Flags().Changed(flag)) {
 		if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice == 0 {
 			b, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
 			return strings.TrimRight(string(b), "\n"), err
 		}
 		if t == "-" {
-			return "", usage("--text - given but stdin is a terminal")
+			return "", usage("--%s - given but stdin is a terminal", flag)
 		}
 	}
 	return t, nil
 }
 
-// filterFlags registers the shared filter vocabulary.
-func filterFlags(cmd *cobra.Command) {
+// These filters apply to thread listings as well as the event feed.
+func threadListFilterFlags(cmd *cobra.Command) {
 	f := cmd.Flags()
 	f.String("channel", "", "exact channel path")
 	f.String("subtree", "", "channel path and its descendants")
-	f.String("thread", "", "thread ID")
 	f.String("author", "", "author actor ID")
-	f.String("mention", "", "mentioned actor ID")
 	f.StringArray("label", nil, "label filter key or key:value (repeatable)")
+}
+
+func filterFlags(cmd *cobra.Command) {
+	threadListFilterFlags(cmd)
+	f := cmd.Flags()
+	f.String("thread", "", "thread ID")
+	f.String("mention", "", "mentioned actor ID")
 	f.StringArray("type", nil, "event type (repeatable)")
 	f.String("text", "", "case-insensitive text substring")
 }
@@ -140,7 +149,7 @@ func filterValues(cmd *cobra.Command) url.Values {
 
 func clientCmds() []*cobra.Command {
 	var cmds []*cobra.Command
-	cmds = append(cmds, inboxCmd(), presenceCmd())
+	cmds = append(cmds, inboxCmd(), presenceCmd(), inviteCmd(), joinCmd(), knowledgeCmd())
 
 	cmds = append(cmds, &cobra.Command{
 		Use: "server", Short: "Show server discovery (protocol, capabilities, limits)",
@@ -277,18 +286,39 @@ func clientCmds() []*cobra.Command {
 
 	// boards
 	board := &cobra.Command{Use: "board", Short: "Manage boards"}
-	boardCreate := &cobra.Command{Use: "create NAME", Short: "Create a board (server administration)", Args: cobra.ExactArgs(1),
+	boardCreate := &cobra.Command{Use: "create [NAME]", Short: "Create a board (local project for a saved agent)", Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			name, _ := cmd.Flags().GetString("name")
+			if len(args) == 1 {
+				if cmd.Flags().Changed("name") {
+					return usage("supply the board name once")
+				}
+				name = args[0]
+			}
+			if strings.TrimSpace(name) == "" {
+				return usage("supply a board name or --name NAME")
+			}
+			if gf.agent != "" {
+				if cmd.Flags().Changed("owner") {
+					return usage("the local workspace owner owns project boards")
+				}
+				return createAgentBoard(cmd, name)
+			}
 			owner, _ := cmd.Flags().GetString("owner")
 			return callPrint(cmd, yak.Request{Method: "POST", Path: "/v1/boards", IdempotencyKey: idemKey(cmd),
-				Body: map[string]any{"name": args[0], "owner_actor_id": owner}})
+				Body: map[string]any{"name": name, "owner_actor_id": owner}})
 		}}
+	boardCreate.Flags().String("name", "", "name of the new board")
 	boardCreate.Flags().String("owner", "", "owner actor ID (default: yourself)")
 	addIdem(boardCreate)
 	board.AddCommand(boardCreate,
 		&cobra.Command{Use: "list", Short: "List visible boards", RunE: func(cmd *cobra.Command, args []string) error {
+			if gf.agent != "" {
+				return listAgentBoards(cmd)
+			}
 			return callPrintPages(cmd, yak.Request{Method: "GET", Path: "/v1/boards"}, "boards")
 		}},
+		&cobra.Command{Use: "join ID", Short: "Join a local project board as your saved agent", Args: cobra.ExactArgs(1), RunE: joinAgentBoard},
 		boardCmd("show", "Show the selected board", cobra.NoArgs, func(cmd *cobra.Command, args []string, c *yak.Client, b string) error {
 			return callPrint(cmd, yak.Request{Method: "GET", Path: yak.BoardPath(b, "")})
 		}),
@@ -374,9 +404,12 @@ func clientCmds() []*cobra.Command {
 	)
 
 	// messaging
-	post := boardCmd("post CHANNEL", "Start a thread (text from --text or stdin)", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string, c *yak.Client, b string) error {
-		title, _ := cmd.Flags().GetString("title")
-		text, err := textArg(cmd)
+	post := boardCmd("post CHANNEL [TEXT]", "Start a thread with a message", cobra.RangeArgs(1, 2), func(cmd *cobra.Command, args []string, c *yak.Client, b string) error {
+		text, err := messageBody(cmd, args[1:], "text")
+		if err != nil {
+			return err
+		}
+		title, err := messageTitle(cmd, c, text)
 		if err != nil {
 			return err
 		}
@@ -398,14 +431,14 @@ func clientCmds() []*cobra.Command {
 		fmt.Printf("%v\n", t["id"])
 		return nil
 	})
-	post.Flags().String("title", "", "thread title")
+	post.Flags().String("title", "", "thread title (default: first nonblank line of the message)")
 	post.Flags().String("text", "", "root message text (- or omit to read stdin)")
 	post.Flags().StringArray("set-label", nil, "label key=value (repeatable)")
 	post.Flags().StringArray("mention", nil, "mentioned actor ID (repeatable)")
 	addIdem(post)
 
-	reply := boardCmd("reply THREAD", "Reply to a thread", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string, c *yak.Client, b string) error {
-		text, err := textArg(cmd)
+	reply := boardCmd("reply THREAD [TEXT]", "Reply to a thread", cobra.RangeArgs(1, 2), func(cmd *cobra.Command, args []string, c *yak.Client, b string) error {
+		text, err := messageBody(cmd, args[1:], "text")
 		if err != nil {
 			return err
 		}
@@ -442,73 +475,9 @@ func clientCmds() []*cobra.Command {
 	addIdem(reply)
 
 	threads := boardCmd("threads", "List threads", cobra.NoArgs, func(cmd *cobra.Command, args []string, c *yak.Client, b string) error {
-		q := filterValues(cmd)
-		var page struct {
-			Threads []map[string]any `json:"threads"`
-			Next    *string          `json:"next_page_token"`
-		}
-		for {
-			if _, err := c.Do(cmd.Context(), yak.Request{Method: "GET", Path: yak.BoardPath(b, "/threads"), Query: q}, &page); err != nil {
-				return err
-			}
-			for _, t := range page.Threads {
-				if gf.json {
-					_ = json.NewEncoder(os.Stdout).Encode(t)
-				} else {
-					fmt.Printf("%v  %-20v  %3v msgs  %v\n", t["id"], t["channel_path"], t["message_count"], t["title"])
-				}
-			}
-			if page.Next == nil {
-				return nil
-			}
-			q.Set("page_token", *page.Next)
-		}
+		return listThreads(cmd, c, b, filterValues(cmd))
 	})
 	filterFlags(threads)
-
-	read := boardCmd("read THREAD", "Print a thread and all its messages", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string, c *yak.Client, b string) error {
-		var tw map[string]any
-		if _, err := c.Do(cmd.Context(), yak.Request{Method: "GET", Path: yak.BoardPath(b, "/threads/"+url.PathEscape(args[0]))}, &tw); err != nil {
-			return err
-		}
-		var all []map[string]any
-		q := url.Values{}
-		if l := pageLimit(cmd.Context(), c); l != "" {
-			q.Set("limit", l)
-		}
-		for {
-			var page struct {
-				Messages []map[string]any `json:"messages"`
-				Next     *string          `json:"next_page_token"`
-			}
-			if _, err := c.Do(cmd.Context(), yak.Request{Method: "GET", Path: yak.BoardPath(b, "/threads/"+url.PathEscape(args[0])+"/messages"), Query: q}, &page); err != nil {
-				return err
-			}
-			all = append(all, page.Messages...)
-			if page.Next == nil {
-				break
-			}
-			q.Set("page_token", *page.Next)
-		}
-		if gf.json {
-			return printJSON(map[string]any{"thread": tw["thread"], "messages": all})
-		}
-		t, _ := tw["thread"].(map[string]any)
-		fmt.Printf("# %v  [%v]  %v\n", t["title"], t["channel_path"], t["id"])
-		for _, m := range all {
-			text := "(deleted)"
-			if s, ok := m["text"].(string); ok {
-				text = s
-			}
-			lbl := ""
-			if l, ok := m["labels"].(map[string]any); ok && len(l) > 0 {
-				b, _ := json.Marshal(l)
-				lbl = " " + string(b)
-			}
-			fmt.Printf("\n[%v] %v  rev %v%s  %v\n%s\n", m["seq"], m["author_actor_id"], m["revision"], lbl, m["id"], text)
-		}
-		return nil
-	})
 
 	msg := &cobra.Command{Use: "message", Aliases: []string{"msg"}, Short: "Show, edit, or delete a message"}
 	msgEdit := boardCmd("edit ID", "Edit your message (requires --if-revision)", cobra.ExactArgs(1), func(cmd *cobra.Command, args []string, c *yak.Client, b string) error {
@@ -581,7 +550,7 @@ func clientCmds() []*cobra.Command {
 	label.Flags().StringArray("expect", nil, "require key=value before the change")
 	label.Flags().String("if-revision", "", "optional expected message revision")
 
-	cmds = append(cmds, post, reply, threads, read, msg, label)
+	cmds = append(cmds, post, reply, threads, readCmd(), msg, label)
 	cmds = append(cmds, eventCmds()...)
 	return cmds
 }

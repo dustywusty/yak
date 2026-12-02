@@ -23,7 +23,7 @@ func TestKeysetPagingBreaksTimestampTies(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := svc.DB.Exec(ctx, `INSERT INTO credentials(id, actor_id, label, scopes, verifier, expires_at, created_at)
-			VALUES ($1, $2, 't', '{read}', '\x00', now()+interval '1 day', $3)`, fmt.Sprintf("cred_tie%s_%d", tag, i), p.ActorID, at); err != nil {
+			VALUES ($1, $2, 't', $4, $5, $6, $3)`, fmt.Sprintf("cred_tie%s_%d", tag, i), p.ActorID, at, []string{"read"}, []byte{0}, at.Add(24*time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 	}

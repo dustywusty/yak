@@ -68,6 +68,6 @@ func inboxCmd() *cobra.Command {
 	})
 	ack.Flags().String("cursor", "", "Returned ack_cursor through which to acknowledge, including hidden items")
 	addIdem(ack)
-	cmd.AddCommand(ack)
+	cmd.AddCommand(ack, orcaNotifyCmd())
 	return cmd
 }

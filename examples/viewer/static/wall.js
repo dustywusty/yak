@@ -6,9 +6,8 @@ const COLUMNS = [
   ['ready', 'Ready'], ['claimed', 'Claimed'], ['waiting', 'Waiting'], ['blocked', 'Blocked'],
   ['completed', 'Completed'], ['failed', 'Failed'], ['canceled', 'Canceled'],
 ];
-const TOASTS = { 'task.claimed': 'claimed', 'task.completed': 'completed', 'task.failed': 'failed', 'task.blocked': 'blocked', 'task.released': 'released' };
 
-export function wall(root, { boardId, route, threadHref }) {
+export function wall(root, { boardId, route, threadHref, writableChannel }) {
   const filters = r => ({ ch: r.ch, agent: r.agent, label: r.label });
   let f = filters(route), restore = history.state?.lanes;
   function setFilters(changes, st) {
@@ -33,7 +32,7 @@ export function wall(root, { boardId, route, threadHref }) {
       left: frame.cols.scrollLeft, top: list.scrollTop } }, '');
   }
 
-  let frame = null, filterKey = '', status = 'resyncing', activity = null, clocks = [];
+  let frame = null, filterKey = '', status = 'resyncing', activity = null, clocks = [], ownershipOpen = false;
 
   function laneMenu() {
     const jump = h('select', { class: 'w-jump', 'aria-label': 'Jump to lane' },
@@ -84,11 +83,11 @@ export function wall(root, { boardId, route, threadHref }) {
     const notice = h('span', { class: 'w-unconfirmed' });
     if (time) clocks.push({ t, time, notice, working });
     const reasons = waiting ? waitingReasons(st, t).map((r) => r.task
-      ? h('a', { href: threadHref(r.task.thread_id) }, r.text, r.number ? ` · ${r.number} ${r.task.title}` : '')
+      ? h('a', { href: threadHref(r.task.thread_id), 'data-live-task': r.task.id !== t.id && r.task.id }, r.text, r.number ? ` · ${r.number} ${r.task.title}` : '')
       : h('span', {}, r.text, r.number ? ` · ${r.number}` : '')) : [];
     const labels = Object.entries(st.labels(t)).filter(([k]) => !k.startsWith('yak.') && !k.startsWith('plan.'));
     const label = ([k, v]) => h('span', { class: 'w-label' }, `${k}: ${v}`);
-    return h('article', { class: `w-card w-card-${t.state}`, 'data-task': t.id },
+    return h('article', { class: `w-card w-card-${t.state}`, 'data-task': t.id, 'data-live-task': t.id, 'data-live-thread': t.thread_id },
       labels.length ? h('div', { class: 'w-labels' }, labels.map(label)) : null,
       h('a', { class: 'w-title', href: threadHref(t.thread_id) }, t.title),
       h('div', { class: 'w-meta' }, `${st.num(t.id)} · #${t.channel_path}`),
@@ -119,13 +118,13 @@ export function wall(root, { boardId, route, threadHref }) {
   function render(st) {
     if (!st.S.board) return;
     if (!frame) {
-      const clear = h('button', { type: 'button', '--panel': '#fff', '--line': 'var(--w-line)', onclick: () => {
+      const clear = h('button', { type: 'button', onclick: () => {
         filterKey = '';
         setFilters({ ch: '', agent: '', label: '' }, st);
         frame.bar.querySelector('.w-filters select').focus({ preventScroll: true });
       } }, 'Clear filters');
-      frame = { clear, head: h('header', { class: 'w-head' }), summary: h('div', { class: 'w-summary' }), bar: h('div', { class: 'w-bar' }), jump: laneMenu(), count: h('span', { class: 'w-count' }), cols: h('div', { class: 'w-cols', onclick: rememberCard, tabindex: '0', 'aria-label': 'Task lists; scroll horizontally for more states' }), toasts: h('div', { class: 'w-toasts', 'aria-live': 'polite' }) };
-      root.replaceChildren(h('div', { class: 'w-wrap' }, frame.head, frame.summary, frame.bar, frame.cols), frame.toasts);
+      frame = { clear, head: h('header', { class: 'w-head' }), summary: h('div', { class: 'w-summary' }), bar: h('div', { class: 'w-bar' }), jump: laneMenu(), count: h('span', { class: 'w-count' }), cols: h('div', { class: 'w-cols', onclick: rememberCard, tabindex: '0', 'aria-label': 'Task lists; scroll horizontally for more states' }) };
+      root.replaceChildren(h('div', { class: 'w-wrap' }, frame.head, frame.summary, frame.bar, frame.cols));
     }
     const active = document.activeElement;
     const focusRow = active?.closest('[data-task], [data-activity-task]');
@@ -133,6 +132,7 @@ export function wall(root, { boardId, route, threadHref }) {
     const inSummary = !!active?.closest('.w-summary');
     const linkIndex = focusRow ? [...focusRow.querySelectorAll('a')].indexOf(active) : -1;
     const summaryFocus = active === activity?.root;
+    const toggleFocus = inSummary && active.matches('.a-toggle');
     const headingFocus = active?.matches('.w-col h2') ? active.closest('.w-col').dataset.state : null;
     const listFocus = [...frame.cols.querySelectorAll('.w-list')].indexOf(active);
     const filterFocus = active?.closest('.w-filters') ? active.getAttribute('aria-label') : null;
@@ -147,11 +147,18 @@ export function wall(root, { boardId, route, threadHref }) {
       if (active === frame.jump || active === frame.clear) active.focus({ preventScroll: true });
     }
     const all = st.tasks(), shown = all.filter((t) => keep(st, t));
-    const mode = document.body.dataset.operator ? 'Read-only view · Operator tools available' : 'Read-only';
-    frame.head.replaceChildren(h('h1', {}, `${st.S.board.name} · Lanes`), h('span', {}, mode));
+    const mode = document.body.dataset.local ? '' : document.body.dataset.operator ? 'Read-only view · Operator tools available' : 'Read-only';
+    const channel = writableChannel(st.S.channels, f.ch, true);
+    const addTask = channel && h('button', { type: 'button', class: 'w-create',
+      onclick: () => window.dispatchEvent(new CustomEvent('yak-operator-open', { detail: { board: boardId, ch: channel.path, compose: 'task' } })) }, 'New task');
+    frame.head.replaceChildren(h('h1', {}, `${st.S.board.name} · Lanes`), ...(mode ? [h('span', {}, mode)] : []), ...(addTask ? [addTask] : []));
+    if (active?.matches('.w-create')) addTask?.focus({ preventScroll: true });
     frame.count.textContent = `Showing ${shown.length} of ${all.length} tasks`;
     frame.clear.hidden = !(f.ch || f.agent || f.label);
-    activity = createAgentActivity(st, ({ t }) => threadHref(t), status);
+    activity = createAgentActivity(st, ({ t }) => threadHref(t), status, {
+      id: 'lanes-ownership-details', open: ownershipOpen,
+      toggle: () => { ownershipOpen = !ownershipOpen; render(st); },
+    });
     frame.summary.replaceChildren(activity.root);
     activity.root.scrollTop = summaryTop;
     clocks = [];
@@ -162,7 +169,7 @@ export function wall(root, { boardId, route, threadHref }) {
       if (option.textContent !== caption) option.textContent = caption;
       if (['completed', 'failed', 'canceled'].includes(key)) list.sort((a, b) => (b.outcome?.at || '').localeCompare(a.outcome?.at || ''));
       const items = h('div', { class: 'w-list', tabindex: '0', 'aria-label': `${title} tasks` }, list.map((t) => card(st, t)),
-        !list.length ? h('p', { class: 'w-empty' }, 'No tasks') : null);
+        !list.length ? h('p', { class: 'w-empty' }, (f.ch || f.agent || f.label) ? 'No matching tasks' : `No ${key} tasks`) : null);
       const col = h('section', { class: `w-col w-col-${key}`, 'data-state': key }, h('h2', { tabindex: '-1' }, title, h('span', {}, String(list.length))), items);
       return col;
     }));
@@ -178,7 +185,8 @@ export function wall(root, { boardId, route, threadHref }) {
       const selector = inSummary ? '[data-activity-task]' : '[data-task]';
       const row = [...root.querySelectorAll(selector)].find((e) => (e.dataset.task || e.dataset.activityTask) === focusTask);
       (row?.querySelectorAll('a')[linkIndex] || (inSummary ? activity.root : frame.cols)).focus({ preventScroll: true });
-    } else if (summaryFocus) activity.root.focus({ preventScroll: true });
+    } else if (toggleFocus) activity.root.querySelector('.a-toggle').focus({ preventScroll: true });
+    else if (summaryFocus) activity.root.focus({ preventScroll: true });
     else if (headingFocus) frame.cols.querySelector(`.w-col-${headingFocus} h2`).focus({ preventScroll: true });
     else if (listFocus >= 0) frame.cols.children[listFocus]?.querySelector('.w-list')?.focus({ preventScroll: true });
     if (restore && st.S.cursor) {
@@ -192,20 +200,11 @@ export function wall(root, { boardId, route, threadHref }) {
     }
   }
 
-  function event(ev, st) {
-    const verb = TOASTS[ev.type], t = ev.payload?.task;
-    if (!verb || !t || !frame) return;
-    const toast = h('div', { class: 'w-toast' }, `${st.handle(ev.actor_id)} ${verb} ${st.num(t.id)}`);
-    frame.toasts.append(toast);
-    const timer = setTimeout(() => { toast.remove(); timers.delete(timer); }, 6000);
-    timers.add(timer);
-  }
-  const timers = new Set();
   function navigate(route, st) {
     f = filters(route);
     filterKey = '';
     restore = history.state?.lanes;
     render(st);
   }
-  return { navigate, render, event, tick, status: (value, st) => { if (status !== value) { status = value; render(st); } }, dispose: () => timers.forEach(clearTimeout) };
+  return { navigate, render, tick, status: (value, st) => { if (status !== value) { status = value; render(st); } } };
 }
