@@ -676,6 +676,10 @@ type TaskFilter struct {
 	Assignee string // actor ID, "none", or ""
 	Owner    string
 	Labels   map[string][]string
+	// Query is the q parameter: every word must match the task title, ID,
+	// thread ID, channel path, effective state, owner, assignee, claim holder or a root
+	// label (key:value), case-insensitive.
+	Query string
 }
 
 type TaskPage struct {
@@ -690,6 +694,10 @@ func (s *Service) ListTasks(ctx context.Context, p *Principal, boardID string, f
 		if !slices.Contains(TaskStates, st) {
 			return nil, Validation("unknown state %q", st)
 		}
+	}
+	words, err := searchWords(f.Query)
+	if err != nil {
+		return nil, err
 	}
 	v, err := s.viewBoard(ctx, s.DB, p, boardID)
 	if err != nil {
@@ -757,13 +765,34 @@ func (s *Service) ListTasks(ctx context.Context, p *Principal, boardID string, f
 				return out, nil
 			}
 			cursor = c.row.CreatedPosition
-			c.labels[TaskStateLabel] = c.row.effective(now).State
-			if !lf.MatchFacet(events.Facet{ThreadScope: true, ChannelPath: chanByID(v.chans, c.row.ChannelID).Path, RootLabels: c.labels}) {
+			state := c.row.effective(now).State
+			c.labels[TaskStateLabel] = state
+			path := chanByID(v.chans, c.row.ChannelID).Path
+			if !lf.MatchFacet(events.Facet{ThreadScope: true, ChannelPath: path, RootLabels: c.labels}) {
 				continue
+			}
+			// Words may match across fields. The claim holder is known only
+			// after the view is built, so a task with no match builds its
+			// view only when it has a current claim.
+			var fields []string
+			matched := true
+			if len(words) > 0 {
+				assignee := ""
+				if c.row.Assignee != nil {
+					assignee = *c.row.Assignee
+				}
+				fields = append([]string{c.row.Title, c.row.ID, c.row.ThreadID, path, state, c.row.Owner, assignee}, labelSearchFields(c.labels)...)
+				matched = matchSearch(words, fields...)
+				if !matched && c.row.CurrentClaimID == nil {
+					continue
+				}
 			}
 			tv, err := buildTaskView(ctx, s.DB, c.row, v.chans, v.reader(), now, nil)
 			if err != nil {
 				return nil, err
+			}
+			if !matched && (tv.CurrentClaim == nil || !matchSearch(words, append(fields, tv.CurrentClaim.ActorID)...)) {
+				continue
 			}
 			out.Items = append(out.Items, tv)
 		}

@@ -84,7 +84,7 @@ func TestRenamePreservesEventHistory(t *testing.T) {
 			t.Fatalf("reserved label write %s: %v", key, err)
 		}
 	}
-	threads, err := x.svc.ListThreads(ctx, x.admin, x.board, events.Filter{Labels: map[string][]string{"yak.task.state": {"claimed"}}}, 0, 50)
+	threads, err := x.svc.ListThreads(ctx, x.admin, x.board, events.Filter{Labels: map[string][]string{"yak.task.state": {"claimed"}}}, "", 0, 50)
 	if err != nil || len(threads.Threads) != 1 {
 		t.Fatalf("current task label missing: %v", err)
 	}

@@ -440,7 +440,15 @@ type ThreadPage struct {
 // ListThreads returns readable threads in creation order (stable under
 // concurrent activity). Filters: channel, subtree, author_id (root author),
 // label (root labels).
-func (s *Service) ListThreads(ctx context.Context, p *Principal, boardID string, f events.Filter, after int64, limit int) (*ThreadPage, error) {
+//
+// q, when not empty, keeps only threads where every word matches the title,
+// thread ID, channel path, root author, task ID or a root label (key:value),
+// case-insensitive.
+func (s *Service) ListThreads(ctx context.Context, p *Principal, boardID string, f events.Filter, q string, after int64, limit int) (*ThreadPage, error) {
+	words, err := searchWords(q)
+	if err != nil {
+		return nil, err
+	}
 	v, err := s.viewBoard(ctx, s.DB, p, boardID)
 	if err != nil {
 		return nil, err
@@ -498,7 +506,7 @@ func (s *Service) ListThreads(ctx context.Context, p *Principal, boardID string,
 				return out, nil
 			}
 			cursor = positions[i]
-			if labelOnly.MatchFacet(events.Facet{ChannelPath: t.ChannelPath, ThreadScope: true, RootLabels: t.Labels}) {
+			if labelOnly.MatchFacet(events.Facet{ChannelPath: t.ChannelPath, ThreadScope: true, RootLabels: t.Labels}) && matchThread(t, words) {
 				out.Threads = append(out.Threads, t)
 			}
 		}
@@ -506,6 +514,17 @@ func (s *Service) ListThreads(ctx context.Context, p *Principal, boardID string,
 			return out, nil
 		}
 	}
+}
+
+func matchThread(t ThreadView, words []string) bool {
+	if len(words) == 0 {
+		return true
+	}
+	task := ""
+	if t.TaskID != nil {
+		task = *t.TaskID
+	}
+	return matchSearch(words, append([]string{t.Title, t.ID, t.ChannelPath, t.CreatedBy, task}, labelSearchFields(t.Labels)...)...)
 }
 
 // ---- messages ----

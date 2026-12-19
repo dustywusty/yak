@@ -68,6 +68,7 @@ func readCmd() *cobra.Command {
 	cmd := boardCmd("read [CHANNEL | THREAD]", "List threads or read a conversation", cobra.MaximumNArgs(1), readTarget)
 	cmd.Long = "With no target, list readable threads on the board. A bare target opens a thread by ID first, then a readable channel by path. Use --channel PATH or --thread ID to choose explicitly. With listing filters, a positional target is a channel path."
 	threadListFilterFlags(cmd)
+	threadQueryFlag(cmd)
 	cmd.Flags().String("thread", "", "open this exact thread ID")
 	return cmd
 }
@@ -84,7 +85,7 @@ func readTarget(cmd *cobra.Command, args []string, c *yak.Client, b string) erro
 	if cmd.Flags().Changed("channel") && q.Get("channel") == "" {
 		return usage("--channel requires a path")
 	}
-	listFilters := cmd.Flags().Changed("channel") || cmd.Flags().Changed("subtree") || cmd.Flags().Changed("author") || cmd.Flags().Changed("label")
+	listFilters := cmd.Flags().Changed("channel") || cmd.Flags().Changed("subtree") || cmd.Flags().Changed("author") || cmd.Flags().Changed("label") || cmd.Flags().Changed("query")
 	id := q.Get("thread_id")
 	switch {
 	case explicitThread:

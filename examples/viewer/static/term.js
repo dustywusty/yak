@@ -10,6 +10,7 @@ import { createLiveChanges } from './live-changes.js';
 import { createStore, h, gateHint, avatar, jumpPalette, snip, ago, now } from './skin-kit.js';
 
 import { createAgentActivity } from './agent-activity.js';
+import { searchBox, searchWords, matchThread, replaceHashParams } from './search.js';
 
 const SEEN_KEY = 'yak-viewer-seen';   // per-viewer "last seen" times (a convenience only)
 const store_ = {
@@ -264,23 +265,33 @@ export function createTerm({ api, readBoards, href, setStatus, hasKnowledge, has
 
   // ---------- views ----------
   function channelView() {
-    const ts = [...st().S.threads.values()].filter(inView).sort((a, b) => a.updated_at.localeCompare(b.updated_at));
+    const inChannel = [...st().S.threads.values()].filter(inView);
+    const words = searchWords(route.q);
+    const ts = inChannel.filter((t) => matchThread(st(), words, t)).sort((a, b) => a.updated_at.localeCompare(b.updated_at));
     const filter = route.label ? h('span', { class: 't-filter' }, `label: ${route.label} `,
-      h('a', { href: href({ board: cur.boardId, ch: route.ch, sub: route.sub }), 'data-control': 'clear-filter', 'aria-label': 'Clear the label filter', title: 'Clear the label filter' }, '×')) : null;
+      h('a', { href: href({ board: cur.boardId, ch: route.ch, sub: route.sub, q: route.q }), 'data-control': 'clear-filter', 'aria-label': 'Clear the label filter', title: 'Clear the label filter' }, '×')) : null;
+    const search = searchBox({ label: 'Search threads', className: 't-search', control: 'search', value: route.q,
+      onInput: (q) => { route.q = q.trim() ? q : ''; replaceHashParams({ q: route.q }); render(); } });
     const channelName = route.ch ? '#' + route.ch : 'All channels';
     const writable = writableChannel(st().S.channels, route.ch);
+    const unfiltered = href({ board: cur.boardId, ch: route.ch, sub: route.sub });
     const empty = () => {
       if (!st().S.cursor) return h('p', { class: 't-pad t-mute' }, 'Loading threads…');
+      if (route.q) return h('section', { class: 't-empty' },
+        h('h2', {}, 'No threads match these filters.'), h('p', {}, 'Try other words or clear the filters to see all threads.'),
+        h('a', { href: unfiltered, 'data-control': 'clear-search' }, 'Clear filters'));
       if (route.label) return h('section', { class: 't-empty' },
         h('h2', {}, 'No matching threads'), h('p', {}, 'Try another label or clear the filter to see all threads.'),
-        h('a', { href: href({ board: cur.boardId, ch: route.ch, sub: route.sub }) }, 'Clear label filter'));
+        h('a', { href: unfiltered }, 'Clear label filter'));
       const title = writable ? `Start a conversation${route.ch ? ' in #' + route.ch : ''}` : 'No conversations yet';
       const copy = writable ? 'Send the first message below. People and agents can reply in its thread.'
         : 'Conversations will appear here when someone posts to this board.';
       return h('section', { class: 't-empty' }, h('span', { class: 't-empty-mark', 'aria-hidden': 'true' }, h('i'), h('i')), h('h2', {}, title), h('p', {}, copy));
     };
+    const plural = (n) => `${n} thread${n === 1 ? '' : 's'}`;
+    const detail = route.q ? `${ts.length} of ${plural(inChannel.length)}` : plural(ts.length);
     return {
-      head: [roomHeading(channelName, `${ts.length} thread${ts.length === 1 ? '' : 's'}`), filter],
+      head: [roomHeading(channelName, detail), search, filter],
       body: ts.length ? dividers(ts, (t) => t.updated_at, summary) : [empty()],
       composer: true,
     };
@@ -375,6 +386,7 @@ export function createTerm({ api, readBoards, href, setStatus, hasKnowledge, has
     const control = active.dataset.control;
     const row = active.closest('[data-activity-task]');
     const index = row ? [...row.querySelectorAll('a')].indexOf(active) : -1;
+    const range = active.matches('input[data-page-search]') ? [active.selectionStart, active.selectionEnd] : null;
     return () => {
       let target = active;
       if (!active.isConnected) {
@@ -386,6 +398,7 @@ export function createTerm({ api, readBoards, href, setStatus, hasKnowledge, has
         } else if (active.id) target = document.getElementById(active.id);
       }
       target?.focus({ preventScroll: true });
+      if (range && target !== active) target?.setSelectionRange?.(...range);
     };
   }
   function render() {

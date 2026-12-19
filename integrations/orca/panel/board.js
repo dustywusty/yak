@@ -424,6 +424,7 @@ async function connectAccount(a, localDiscovery) {
       say('No boards are visible to this token. Ask your board administrator for read access.')
       return
     }
+    a.filters = saved?.filters && typeof saved.filters === 'object' ? saved.filters : {}
     const lastBoard = saved?.board || saved
     if (boards.some(b => b.id === lastBoard)) {
       $('board').value = lastBoard
@@ -477,7 +478,7 @@ for (const type of ['pointerdown', 'keydown', 'input']) {
 }
 
 function remember(v) {
-  const key = v.a.prefKey, value = {board: v.board, channel: v.channel}
+  const key = v.a.prefKey, value = {board: v.board, channel: v.channel, filters: v.a.filters}
   savingPreferences = savingPreferences.then(() => orca.storage.set(key, value)).catch(() => {})
 }
 function selectBoard() {
@@ -488,6 +489,7 @@ function selectBoard() {
   showListMode(mode === 'tasks')
   say('')
   const v = view = { a, board, base: '/v1/boards/' + encodeURIComponent(board), ready: false, channel: a.lastChannel || '', thread: '', form: null, pending: null, reader: null, listScroll: 0, mode, brief: null }
+  v.filters = boardFilters(a, board)
   v.changes = createLiveChanges($('board-view'), $('activity'))
   v.store = createStore({
     boardId: board, syncServerClock: async () => {},
@@ -621,12 +623,117 @@ function openBrief(v, task) {
   })
 }
 
-function renderTasks(v) {
-  const tasks = v.store.tasks().filter(t => t.board_id === v.board && t.channel_path === v.channel)
+// ---- search and filters ----
+// Matching follows the server q rule: every lowercase word must occur in
+// at least one field. Words may match different fields.
+const TASK_STATES = ['waiting', 'ready', 'claimed', 'blocked', 'completed', 'failed', 'canceled']
+const MAX_QUERY = 1024
+function searchWords(query) {
+  return query.toLowerCase().split(/\s+/).filter(Boolean)
+}
+function matches(words, fields) {
+  if (!words.length) return true
+  const text = fields.filter(f => f != null && f !== '').join('\n').toLowerCase()
+  return words.every(word => text.includes(word))
+}
+function actorFields(store, ...ids) {
+  return ids.filter(Boolean).flatMap(id => { const a = store.actor(id); return [id, a?.handle, a?.display_name] })
+}
+function labelFields(labels) {
+  return Object.entries(labels || {}).map(([k, value]) => k + ':' + value)
+}
+function taskFields(store, t) {
+  return [t.title, t.id, t.thread_id, t.channel_path, t.state,
+    ...actorFields(store, t.owner_actor_id, t.assignee_actor_id, t.current_claim?.actor_id, t.created_by_actor_id),
+    ...labelFields(store.labels(t))]
+}
+function threadFields(store, t) {
+  return [t.title, t.id, t.channel_path, t.task_id, ...actorFields(store, t.created_by_actor_id), ...labelFields(t.labels)]
+}
+function boardFilters(a, board) {
+  const saved = a.filters[board] || {}
+  const clean = value => typeof value === 'string' ? value.slice(0, MAX_QUERY) : ''
+  return a.filters[board] = {
+    threads: {q: clean(saved.threads?.q)},
+    tasks: {q: clean(saved.tasks?.q), state: clean(saved.tasks?.state), assignee: clean(saved.tasks?.assignee)},
+  }
+}
+function filterActive(f) {
+  return !!(f.q.trim() || f.state || f.assignee)
+}
+function setFilter(v, change) {
+  Object.assign(v.filters[v.mode], change)
+  remember(v)
+  render(v)
+}
+function clearFilters(v) {
+  const f = v.filters[v.mode]
+  for (const key of Object.keys(f)) f[key] = ''
+  remember(v)
+  render(v)
+}
+// Rebuild options only when the set changes, so an open select stays open.
+function setOptions(select, options, value) {
+  const key = JSON.stringify(options)
+  if (select.dataset.options !== key) {
+    select.replaceChildren(...options.map(([id, label]) => new Option(label, id)))
+    select.dataset.options = key
+  }
+  if (!options.some(([id]) => id === value)) select.append(new Option(value, value))
+  select.value = value
+}
+function renderFinder(v, label, all, shown, active) {
+  const f = v.filters[v.mode], search = $('search'), placeholder = 'Search ' + label
+  if (search.placeholder !== placeholder) { search.placeholder = placeholder; search.setAttribute('aria-label', placeholder) }
+  if (document.activeElement !== search && search.value !== f.q) search.value = f.q
+  $('clear-search').hidden = !active
+  text($('match-count'), active ? shown + ' of ' + all + ' ' + label : all + ' ' + (all === 1 ? label.replace(/s$/, '') : label))
+}
+$('search').oninput = () => {
+  const v = view
+  if (!v?.ready) return
+  setFilter(v, {q: $('search').value.slice(0, MAX_QUERY)})
+}
+$('search').onkeydown = event => {
+  if (event.key !== 'Escape' || !view?.ready) return
+  if ($('search').value) event.preventDefault()
+  $('search').value = ''
+  setFilter(view, {q: ''})
+}
+$('state-filter').onchange = () => { if (view?.ready) setFilter(view, {state: $('state-filter').value}) }
+$('assignee-filter').onchange = () => { if (view?.ready) setFilter(view, {assignee: $('assignee-filter').value}) }
+$('clear-search').onclick = () => {
+  if (!view?.ready) return
+  clearFilters(view)
+  $('search').focus()
+}
+document.addEventListener('keydown', event => {
+  if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return
+  const target = event.target
+  if (target.closest?.('input,textarea,select,[contenteditable]') || !$('list').checkVisibility()) return
+  event.preventDefault()
+  $('search').focus()
+})
+
+function renderTasks(v, channels) {
+  const f = v.filters.tasks, words = searchWords(f.q), broad = words.length > 0
+  const readable = new Set(channels.map(c => c.path))
+  const all = v.store.tasks().filter(t => t.board_id === v.board && (broad ? readable.has(t.channel_path) : t.channel_path === v.channel))
+  const me = v.a.me.actor.id
+  const assignees = [...new Set(all.map(t => t.assignee_actor_id).filter(id => id && id !== me))]
+    .map(id => [id, '@' + v.store.handle(id)]).sort((a, b) => a[1].localeCompare(b[1]))
+  setOptions($('state-filter'), [['', 'Any state'], ...TASK_STATES.map(s => [s, s.charAt(0).toUpperCase() + s.slice(1)])], f.state)
+  setOptions($('assignee-filter'), [['', 'Anyone'], ['me', 'Me'], ['none', 'Unassigned'], ...assignees], f.assignee)
+  const assignee = f.assignee === 'me' ? me : f.assignee
+  const tasks = all.filter(t => (!f.state || t.state === f.state) &&
+    (!assignee || (assignee === 'none' ? !t.assignee_actor_id : t.assignee_actor_id === assignee)) &&
+    matches(words, taskFields(v.store, t)))
+  const active = filterActive(f)
+  renderFinder(v, 'tasks', all.length, tasks.length, active)
   const selected = tasks.find(t => t.id === v.brief?.id)
   if (!selected) closeBrief(v)
   else if (selected.brief_revision !== v.brief.revision || selected.root_redacted !== v.brief.redacted) openBrief(v, selected)
-  $('empty').textContent = !v.channel ? 'No readable channels.' : tasks.length ? '' : 'No tasks in this channel yet.'
+  $('empty').textContent = !v.channel ? 'No readable channels.' : tasks.length ? '' : active && (all.length || broad) ? 'No tasks match.' : 'No tasks in this channel yet.'
   reconcile($('tasks'), tasks, t => t.id, () => {
     const li = document.createElement('li'), button = document.createElement('button')
     button.append(document.createElement('strong'), document.createElement('small'))
@@ -647,7 +754,8 @@ function renderTasks(v) {
     const button = li.firstChild, detail = li.lastChild, expanded = task.id === v.brief?.id
     const state = task.state.charAt(0).toUpperCase() + task.state.slice(1)
     text(button.firstChild, task.title)
-    text(button.lastChild, state + ' · ' + (task.assignee_actor_id ? '@' + v.store.handle(task.assignee_actor_id) : 'Unassigned'))
+    const where = broad ? '#' + task.channel_path + ' · ' : ''
+    text(button.lastChild, where + state + ' · ' + (task.assignee_actor_id ? '@' + v.store.handle(task.assignee_actor_id) : 'Unassigned'))
     button.setAttribute('aria-expanded', String(expanded))
     detail.hidden = !expanded
     text(detail.firstChild, expanded ? v.brief.text : '')
@@ -680,14 +788,19 @@ function render(v) {
   $('new-thread').hidden = $('reply').hidden = !writable
   const tasks = v.mode === 'tasks'
   showListMode(tasks)
+  $('task-filters').hidden = !tasks
   if (tasks) {
     $('new-thread').hidden = $('reply').hidden = true
-    renderTasks(v)
+    renderTasks(v, channels)
     return
   }
-  const rows = [...store.S.threads.values()].filter(t => t.channel_path === v.channel)
+  const f = v.filters.threads, words = searchWords(f.q), broad = words.length > 0
+  const readable = new Set(channels.map(c => c.path))
+  const all = [...store.S.threads.values()].filter(t => broad ? readable.has(t.channel_path) : t.channel_path === v.channel)
+  const rows = all.filter(t => matches(words, threadFields(store, t)))
     .sort((a,b) => b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id))
-  $('empty').textContent = !channels.length ? 'No readable channels.' : rows.length ? '' : 'No threads in this channel yet.'
+  renderFinder(v, 'threads', all.length, rows.length, broad)
+  $('empty').textContent = !channels.length ? 'No readable channels.' : rows.length ? '' : broad ? 'No threads match.' : 'No threads in this channel yet.'
   if (form) {
     if (v.form.kind === 'reply') $('compose-heading').dataset.liveThread = v.thread
     else $('compose-heading').dataset.liveChannel = v.channel
@@ -708,7 +821,7 @@ function render(v) {
       text(button.firstChild, t.title)
       const last = store.latest(t.id), actor = store.handle(last?.author_actor_id || t.created_by_actor_id)
       const count = Math.max(0, t.message_count - 1)
-      text(button.lastChild, '@' + actor + ' · ' + count + (count === 1 ? ' reply' : ' replies') + ' · ' + stamp(t.updated_at))
+      text(button.lastChild, (broad ? '#' + t.channel_path + ' · ' : '') + '@' + actor + ' · ' + count + (count === 1 ? ' reply' : ' replies') + ' · ' + stamp(t.updated_at))
     })
     return
   }

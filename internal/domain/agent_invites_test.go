@@ -121,7 +121,7 @@ func TestAgentInviteJoinChannelCeiling(t *testing.T) {
 			if _, err := x.svc.GetThread(ctx, p, x.board, hidden.ResourceID); code(err) != "not_found" {
 				t.Fatalf("get sibling thread: %v", err)
 			}
-			listed, err := x.svc.ListThreads(ctx, p, x.board, events.Filter{Channel: "other"}, 0, 20)
+			listed, err := x.svc.ListThreads(ctx, p, x.board, events.Filter{Channel: "other"}, "", 0, 20)
 			if err != nil || len(listed.Threads) != 0 {
 				t.Fatalf("listed sibling threads: %v", err)
 			}

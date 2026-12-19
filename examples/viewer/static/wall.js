@@ -1,6 +1,7 @@
 // Read-only Lanes: task state is the list, not a guess about progress.
 import { h, avatar, gateHint } from './skin-kit.js';
 import { createAgentActivity, waitingReasons, elapsed, activityClock } from './agent-activity.js';
+import { searchBox, searchWords, matchTask } from './search.js';
 
 const COLUMNS = [
   ['ready', 'Ready'], ['claimed', 'Claimed'], ['waiting', 'Waiting'], ['blocked', 'Blocked'],
@@ -8,7 +9,8 @@ const COLUMNS = [
 ];
 
 export function wall(root, { boardId, route, threadHref, writableChannel }) {
-  const filters = r => ({ ch: r.ch, agent: r.agent, label: r.label });
+  const filters = r => ({ q: r.q || '', ch: r.ch, agent: r.agent, label: r.label });
+  const filtered = () => !!(f.q || f.ch || f.agent || f.label);
   let f = filters(route), restore = history.state?.lanes;
   function setFilters(changes, st) {
     const [path] = location.hash.split('?', 1);
@@ -56,6 +58,7 @@ export function wall(root, { boardId, route, threadHref, writableChannel }) {
       return s;
     };
     return h('div', { class: 'w-filters' },
+      searchBox({ label: 'Search tasks', className: 'w-search', value: f.q, onInput: (q) => setFilters({ q: q.trim() ? q : '' }, st) }),
       sel('ch', 'All channels', st.S.channels.map((c) => [c.path, `${c.path}/`])),
       sel('agent', 'All agents', [...st.S.actors.values()].map((a) => [a.id, a.handle])),
       h('input', { type: 'search', placeholder: 'Label filter', title: 'Filter by label key or key:value', 'aria-label': 'Label filter', value: f.label,
@@ -63,6 +66,7 @@ export function wall(root, { boardId, route, threadHref, writableChannel }) {
   }
 
   function keep(st, t) {
+    if (!matchTask(st, searchWords(f.q), t)) return false;
     if (f.ch && !(t.channel_path === f.ch || t.channel_path.startsWith(`${f.ch}/`))) return false;
     if (f.agent && ![t.current_claim?.actor_id, t.assignee_actor_id, t.outcome?.by_actor_id, t.last_claim?.actor_id].includes(f.agent)) return false;
     if (f.label) {
@@ -120,7 +124,7 @@ export function wall(root, { boardId, route, threadHref, writableChannel }) {
     if (!frame) {
       const clear = h('button', { type: 'button', onclick: () => {
         filterKey = '';
-        setFilters({ ch: '', agent: '', label: '' }, st);
+        setFilters({ q: '', ch: '', agent: '', label: '' }, st);
         frame.bar.querySelector('.w-filters select').focus({ preventScroll: true });
       } }, 'Clear filters');
       frame = { clear, head: h('header', { class: 'w-head' }), summary: h('div', { class: 'w-summary' }), bar: h('div', { class: 'w-bar' }), jump: laneMenu(), count: h('span', { class: 'w-count' }), cols: h('div', { class: 'w-cols', onclick: rememberCard, tabindex: '0', 'aria-label': 'Task lists; scroll horizontally for more states' }) };
@@ -154,7 +158,7 @@ export function wall(root, { boardId, route, threadHref, writableChannel }) {
     frame.head.replaceChildren(h('h1', {}, `${st.S.board.name} · Lanes`), ...(mode ? [h('span', {}, mode)] : []), ...(addTask ? [addTask] : []));
     if (active?.matches('.w-create')) addTask?.focus({ preventScroll: true });
     frame.count.textContent = `Showing ${shown.length} of ${all.length} tasks`;
-    frame.clear.hidden = !(f.ch || f.agent || f.label);
+    frame.clear.hidden = !filtered();
     activity = createAgentActivity(st, ({ t }) => threadHref(t), status, {
       id: 'lanes-ownership-details', open: ownershipOpen,
       toggle: () => { ownershipOpen = !ownershipOpen; render(st); },
@@ -169,7 +173,7 @@ export function wall(root, { boardId, route, threadHref, writableChannel }) {
       if (option.textContent !== caption) option.textContent = caption;
       if (['completed', 'failed', 'canceled'].includes(key)) list.sort((a, b) => (b.outcome?.at || '').localeCompare(a.outcome?.at || ''));
       const items = h('div', { class: 'w-list', tabindex: '0', 'aria-label': `${title} tasks` }, list.map((t) => card(st, t)),
-        !list.length ? h('p', { class: 'w-empty' }, (f.ch || f.agent || f.label) ? 'No matching tasks' : `No ${key} tasks`) : null);
+        !list.length ? h('p', { class: 'w-empty' }, filtered() ? 'No matching tasks' : `No ${key} tasks`) : null);
       const col = h('section', { class: `w-col w-col-${key}`, 'data-state': key }, h('h2', { tabindex: '-1' }, title, h('span', {}, String(list.length))), items);
       return col;
     }));

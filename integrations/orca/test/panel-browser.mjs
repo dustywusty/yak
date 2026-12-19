@@ -73,7 +73,8 @@ function host() {
           {path: 'docs', caller_capabilities: ['read']}, {path: 'empty', caller_capabilities: ['read']}] }; break
         case 'openSnapshot': data = { id: 'snap' }; break
         case 'snapshotPage': data = { items: state.denied || req.board === 'brd_two' ? [] : [{ type: 'thread', id: thread.id, data: thread },
-          ...[task, otherTask].map(data => ({type: 'task', id: data.id, data: {...data}}))], continuation_cursor: 'cursor' }; break
+          ...[task, otherTask].map(data => ({type: 'task', id: data.id, data: {...data}})),
+          ...(state.extraThreads || []).map(data => ({type: 'thread', id: data.id, data}))], continuation_cursor: 'cursor' }; break
         case 'closeSnapshot': break
         case 'events':
           await new Promise(r => setTimeout(r, 50))
@@ -445,6 +446,80 @@ test('server setup handles offline, wrong service, address changes and expired t
 test('workspace and endpoint changes clear state, and ambiguous writes retry their original intent', {timeout:30000}, t => runPanel(t, check))
 test('read-only tasks follow the channel, brief revision, access and workspace', {timeout:30000}, t => runPanel(t, checkTasks))
 test('live updates identify the task, thread and message while preserving an open reply and its confirmation', {timeout:30000}, t => runPanel(t, checkActivity))
+
+function prepareSearch() {
+  fixture.extraThreads = [{ id: 'thr_docs', board_id: 'brd_one', channel_path: 'docs', title: 'Install guide', message_count: 1,
+    created_by_actor_id: 'act_one', updated_at: '2026-11-30T14:00:00Z', revision: '1', labels: {area: 'setup'} }]
+}
+
+async function checkSearch() {
+  const $ = id => document.getElementById(id)
+  const search = $('search')
+  const rows = list => [...$(list).querySelectorAll('li > button')].map(b => b.textContent)
+  function type(value) {
+    search.value = value
+    search.dispatchEvent(new Event('input'))
+  }
+  function choose(id, value) {
+    $(id).value = value
+    $(id).dispatchEvent(new Event('change'))
+  }
+  await waitForPanel(() => !$('sign-in').disabled, 'host ready')
+  $('credential').value = 'writer'
+  $('sign-in').click()
+  await waitForPanel(() => $('threads').querySelector('button'), 'snapshot')
+  if (sessionStorage.getItem('phase') === 'saved') {
+    $('show-tasks').click()
+    if (search.value !== 'review' || $('state-filter').value !== 'blocked' || rows('tasks').length !== 1 ||
+        $('match-count').textContent !== '1 of 2 tasks') throw Error('Reload lost the saved search and filters')
+    return
+  }
+  // Threads: an empty box keeps the channel; text searches every readable channel.
+  if (rows('threads').length !== 1 || $('match-count').textContent !== '1 thread' || !$('clear-search').hidden) throw Error('Wrong unfiltered threads')
+  document.body.dispatchEvent(new KeyboardEvent('keydown', {key: '/', bubbles: true}))
+  if (document.activeElement !== search) throw Error('Slash did not focus search')
+  type('GUIDE')
+  if (rows('threads').length !== 1 || !rows('threads')[0].includes('#docs') || $('match-count').textContent !== '1 of 2 threads') throw Error('Thread search did not cross channels')
+  type('area:setup sam')
+  if (rows('threads').join() !== rows('threads').filter(r => r.includes('Install guide')).join() || rows('threads').length !== 1) throw Error('Labels and handles not searched')
+  type('nothing-here')
+  if (rows('threads').length || $('empty').textContent !== 'No threads match.' || $('clear-search').hidden) throw Error('Missing no-match state')
+  search.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))
+  if (search.value || rows('threads').length !== 1) throw Error('Escape did not clear')
+  // Tasks keep their own search and filters.
+  $('show-tasks').click()
+  if (search.placeholder !== 'Search tasks' || search.value || rows('tasks').length !== 1 || $('task-filters').hidden) throw Error('Task finder not shown')
+  type('review')
+  if (rows('tasks').length !== 1 || !rows('tasks')[0].includes('#docs · Blocked')) throw Error('Task search did not cross channels')
+  type('')
+  choose('state-filter', 'blocked')
+  if (rows('tasks').length || $('empty').textContent !== 'No tasks match.') throw Error('State filter not applied in channel')
+  choose('state-filter', '')
+  choose('assignee-filter', 'me')
+  if (rows('tasks').length !== 1 || $('match-count').textContent !== '1 of 1 tasks') throw Error('Assignee filter wrong')
+  choose('assignee-filter', 'none')
+  if (rows('tasks').length) throw Error('Unassigned filter wrong')
+  $('clear-search').click()
+  if (rows('tasks').length !== 1 || $('assignee-filter').value || document.activeElement !== search) throw Error('Clear failed')
+  // A live update keeps the filter, focus and caret.
+  search.focus()
+  type('release')
+  search.setSelectionRange(2, 4)
+  Object.assign(fixture.task, {revision: '2', title: 'Check release notes again'})
+  fixture.events.push({id: 'event-search', type: 'task.updated', payload: {task: {...fixture.task}}})
+  await waitForPanel(() => rows('tasks')[0]?.includes('again'), 'live update')
+  if (document.activeElement !== search || search.value !== 'release' || search.selectionStart !== 2 || search.selectionEnd !== 4 ||
+      rows('tasks').length !== 1) throw Error('Live update disturbed the search')
+  type('review')
+  choose('state-filter', 'blocked')
+  await new Promise(resolve => setTimeout(resolve, 50))
+  sessionStorage.setItem('phase', 'saved')
+  location.reload()
+  await new Promise(() => {})
+}
+
+test('search and filters cross channels, survive live updates and reload', {timeout:30000},
+  t => runPanel(t, checkSearch, prepareSearch))
 
 function prepareLocal() {
   fixture.endpoint = 'http://127.0.0.1:8080'

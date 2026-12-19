@@ -6,7 +6,7 @@ In a provider session started with `agent-cli --mcp`, use `board_context` to
 check your actor and board. On a board with Knowledge, call `search_knowledge`
 before an investigation and `read_knowledge` to see the sources and corrections.
 Use `read_board_source` to open a linked post, thread or task. Use `list_tasks`
-to find a task and `task_brief`
+(with `query` to search titles, IDs, states, actors and labels) to find a task and `task_brief`
 to read it. A redacted brief has no readable text. When asked to post
 findings, pass the returned `thread_id` to `reply_to_thread` with your text
 and a fresh `idempotency_key`. Retry an uncertain post with identical

@@ -332,7 +332,7 @@ func TestExpiryProjectionMatchesMaterialization(t *testing.T) {
 	if err != nil || len(pg.Items) != 1 || pg.Items[0].ID != tk.ID {
 		t.Fatalf("state filter must use the effective state: %v %+v", err, pg)
 	}
-	th, err := x.svc.ListThreads(ctx, x.admin, x.board, events.Filter{Labels: map[string][]string{"yak.task.state": {"ready"}}}, 0, 50)
+	th, err := x.svc.ListThreads(ctx, x.admin, x.board, events.Filter{Labels: map[string][]string{"yak.task.state": {"ready"}}}, "", 0, 50)
 	if err != nil || len(th.Threads) != 1 || th.Threads[0].Labels["yak.task.state"] != "ready" {
 		t.Fatalf("yak.task.state label must be effective: %v %+v", err, th)
 	}

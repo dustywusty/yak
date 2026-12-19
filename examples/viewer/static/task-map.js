@@ -1,18 +1,55 @@
 // Actor, task and prerequisite relationships from the authorized board projection.
 import { h, now } from './skin-kit.js';
 import { activityClock } from './agent-activity.js';
+import { searchBox, searchWords, matchTask, replaceHashParams, rememberSearchFocus } from './search.js';
 
-export function taskMap(root, { boardId, threadHref, writableChannel }) {
-  let showSettled = false, status = 'connecting', nextExpiry = Infinity;
+const STATES = ['ready', 'claimed', 'waiting', 'blocked', 'completed', 'failed', 'canceled'];
+
+export function taskMap(root, { boardId, route, threadHref, writableChannel }) {
+  let showSettled = false, status = 'connecting', nextExpiry = Infinity, store = null;
+  const read = (r) => ({ q: r.q || '', state: STATES.includes(r.state) ? r.state : '', agent: r.agent || '', ch: r.ch || '' });
+  let f = read(route);
+  const filtered = () => !!(f.q || f.state || f.agent || f.ch);
+  function setFilters(changes) {
+    Object.assign(f, changes);
+    replaceHashParams(changes);
+    if (store) render(store);
+  }
   const title = h('h1', {}, 'Task map');
   const head = h('header', { class: 'map-header' }, title);
   const freshness = h('p', { class: 'map-freshness', role: 'status' });
   const groups = h('div', { class: 'map-groups' });
   const toggle = h('input', { type: 'checkbox' });
   const settledFilter = h('label', { class: 'map-filter' }, toggle, h('span'));
-  const count = h('span');
+  const count = h('span', { class: 'map-count' });
+  const search = searchBox({ label: 'Search tasks', value: f.q, onInput: (q) => setFilters({ q: q.trim() ? q : '' }) });
+  const select = (key, first) => h('select', { 'aria-label': first, onchange: (e) => setFilters({ [key]: e.target.value }) });
+  const stateSel = select('state', 'All states'), agentSel = select('agent', 'All people and agents'), chSel = select('ch', 'All channels');
+  const clear = h('button', { type: 'button', onclick: () => { search.value = ''; setFilters({ q: '', state: '', agent: '', ch: '' }); search.focus(); } }, 'Clear filters');
+  let optionKey = '';
+  function fillOptions(st) {
+    const actorIds = new Set();
+    for (const t of st.tasks()) for (const id of [t.owner_actor_id, t.assignee_actor_id, t.current_claim?.actor_id]) if (id) actorIds.add(id);
+    const key = JSON.stringify([[...actorIds].map(id => st.handle(id)), st.S.channels.map(c => c.path)]);
+    if (key !== optionKey) {
+      optionKey = key;
+      const fill = (el, first, options) => el.replaceChildren(h('option', { value: '' }, first), ...options.map(([v, l]) => h('option', { value: v }, l)));
+      fill(stateSel, 'All states', STATES.map(s => [s, s]));
+      fill(agentSel, 'All people and agents', [...actorIds].map(id => [id, '@' + st.handle(id)]).sort((a, b) => a[1].localeCompare(b[1])));
+      fill(chSel, 'All channels', st.S.channels.map(c => [c.path, '#' + c.path]));
+    }
+    stateSel.value = f.state; agentSel.value = f.agent; chSel.value = f.ch;
+    if (search.value !== f.q && document.activeElement !== search) search.value = f.q;
+  }
+  function keep(st, t) {
+    if (f.state && t.state !== f.state) return false;
+    if (f.agent && ![t.owner_actor_id, t.assignee_actor_id, t.current_claim?.actor_id].includes(f.agent)) return false;
+    if (f.ch && !(t.channel_path === f.ch || t.channel_path.startsWith(f.ch + '/'))) return false;
+    return matchTask(st, searchWords(f.q), t);
+  }
   root.replaceChildren(h('div', { class: 'map-page' }, head, freshness,
-    h('div', { class: 'map-bar' }, count, settledFilter), groups));
+    h('div', { class: 'map-controls', role: 'search', 'aria-label': 'Filter tasks' }, search, stateSel, agentSel, chSel),
+    h('div', { class: 'map-bar' }, count, clear, settledFilter), groups));
 
   function taskRow(st, task, claimed) {
     const dependencies = [];
@@ -40,12 +77,17 @@ export function taskMap(root, { boardId, threadHref, writableChannel }) {
   }
 
   function render(st) {
+    store = st;
     if (!st.S.board) return;
+    const restoreSearch = rememberSearchFocus(root);
+    fillOptions(st);
     const activeLink = groups.contains(document.activeElement) && document.activeElement.closest('a');
     const oldFocus = activeLink && [activeLink.closest('.map-task').dataset.id, activeLink.getAttribute('href')];
     const all = st.tasks();
     const settledCount = all.filter(st.settled).length;
-    const shown = all.filter(t => showSettled || !st.settled(t));
+    // Choosing a finished state shows those tasks without the toggle.
+    const matching = all.filter(t => keep(st, t));
+    const shown = matching.filter(t => showSettled || !st.settled(t) || (f.state && st.settled(t)));
     const byActor = new Map();
     nextExpiry = Infinity;
     const at = now();
@@ -60,8 +102,10 @@ export function taskMap(root, { boardId, threadHref, writableChannel }) {
     }
     title.textContent = st.S.board.name + ' · Task map';
     toggle.onchange = () => { showSettled = toggle.checked; render(st); };
-    settledFilter.hidden = !settledCount;
-    settledFilter.lastChild.textContent = `Include finished tasks (${settledCount})`;
+    const settledMatching = matching.filter(st.settled).length;
+    settledFilter.hidden = !settledMatching || !!f.state;
+    settledFilter.lastChild.textContent = `Include finished tasks (${settledMatching})`;
+    clear.hidden = !filtered();
     count.textContent = shown.length === all.length ? `${all.length} task${all.length === 1 ? '' : 's'}` :
       `${shown.length} of ${all.length} tasks`;
     const trees = [...byActor].map(([id, rows]) => {
@@ -71,7 +115,10 @@ export function taskMap(root, { boardId, threadHref, writableChannel }) {
         h('small', {}, [actor?.kind, rows.length + (rows.length === 1 ? ' task' : ' tasks')].filter(Boolean).join(' · '))),
         h('ul', { class: 'map-branches', 'aria-label': name + ' tasks' }, rows));
     });
-    if (!trees.length) {
+    if (!trees.length && filtered()) {
+      trees.push(h('section', { class: 'map-empty' }, h('h2', {}, 'No tasks match these filters.'),
+        h('p', {}, settledMatching && !showSettled ? 'Include finished tasks or change the filters.' : 'Change the words or filters to see more tasks.')));
+    } else if (!trees.length) {
       const channel = writableChannel(st.S.channels, '', true);
       const title = !st.S.cursor ? 'Loading tasks…' : settledCount ? 'All tasks are finished' : 'No tasks yet';
       trees.push(h('section', { class: 'map-empty' }, h('h2', {}, title),
@@ -88,7 +135,14 @@ export function taskMap(root, { boardId, threadHref, writableChannel }) {
       const next = link || row?.querySelector('a') || (settledFilter.hidden ? null : toggle);
       next?.focus({ preventScroll: true });
     }
+    restoreSearch();
     tick(st);
+  }
+
+  function navigate(next, st) {
+    f = read(next);
+    search.value = f.q;
+    render(st);
   }
 
   function tick(st) {
@@ -98,5 +152,5 @@ export function taskMap(root, { boardId, threadHref, writableChannel }) {
     freshness.hidden = !stale;
     if (freshness.textContent !== message) freshness.textContent = message;
   }
-  return { render, tick, status(value, st) { status = value; if (st.S.board) tick(st); } };
+  return { render, navigate, tick, status(value, st) { status = value; if (st.S.board) tick(st); } };
 }

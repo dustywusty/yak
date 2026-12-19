@@ -199,6 +199,7 @@ type mcpBoardContext struct {
 
 type mcpListInput struct {
 	Channel   string `json:"channel,omitempty" jsonschema:"Optional exact channel path"`
+	Query     string `json:"query,omitempty" jsonschema:"Optional search words. Every word must match the task title, an ID, the channel, the state, an actor or a root label"`
 	PageToken string `json:"page_token,omitempty" jsonschema:"Continuation token from the previous page"`
 }
 
@@ -282,7 +283,7 @@ func (b mcpBinding) addBoardTools(s *mcp.Server, canPost bool, capabilities []st
 		}
 	}
 	mcp.AddTool(s, readTool("board_context", "Identify the authenticated Yak agent and its board."), b.boardContext)
-	mcp.AddTool(s, readTool("list_tasks", "List one page of visible tasks on this board. Continue using next_page_token."), b.listTasks)
+	mcp.AddTool(s, readTool("list_tasks", "List one page of visible tasks on this board. Use query to search titles, IDs, states, actors and labels. Continue using next_page_token with the same filters."), b.listTasks)
 	mcp.AddTool(s, readTool("task_brief", briefDescription), b.brief)
 	if canPost {
 		mcp.AddTool(s, additiveTool("reply_to_thread", "Post a message to a visible Yak thread as this agent. Choose a new idempotency key per intended reply. Reuse the same key and arguments if retrying."), b.reply)
@@ -321,7 +322,7 @@ func (b mcpBinding) boardContext(ctx context.Context, _ *mcp.CallToolRequest, _ 
 
 func (b mcpBinding) listTasks(ctx context.Context, _ *mcp.CallToolRequest, in mcpListInput) (*mcp.CallToolResult, mcpTaskPage, error) {
 	var out mcpTaskPage
-	page, err := b.client.Tasks(b.board).List(ctx, yak.TaskFilter{Channel: in.Channel}, in.PageToken, 0)
+	page, err := b.client.Tasks(b.board).List(ctx, yak.TaskFilter{Channel: in.Channel, Query: in.Query}, in.PageToken, 0)
 	if err != nil {
 		return nil, out, err
 	}

@@ -144,21 +144,22 @@ function parseRoute() {
   }
   if (path === '/knowledge') return { view: 'skin', skin: 'knowledge', ...knowledgeRoute(q) };
   const skin = /^\/(board|wall|forum|map)$/.exec(path);
-  if (skin) return { view: 'skin', skin: skin[1] === 'wall' ? 'board' : skin[1], board: q.get('b') || '', ch: q.get('ch') || '', agent: q.get('agent') || '', label: q.get('label') || '', t: q.get('t') || '', m: q.get('m') || '', task: q.get('task') || '' };
+  if (skin) return { view: 'skin', skin: skin[1] === 'wall' ? 'board' : skin[1], board: q.get('b') || '', ch: q.get('ch') || '', agent: q.get('agent') || '', label: q.get('label') || '', t: q.get('t') || '', m: q.get('m') || '', task: q.get('task') || '', q: q.get('q') || '', state: q.get('state') || '' };
   const m = /^\/b\/([^/]+)$/.exec(path);
   if (!m) return { view: 'term', board: '', v: 'activity', key: 'activity' };
   // sub= and label= keep the meaning they had in the first board view:
   // sub=0 is the exact channel (default: the channel and its subchannels),
   // label= is a root-label filter (`key` or `key:value`, space-separated).
   const r = { view: 'term', board: decodeURIComponent(m[1]), ch: q.get('ch') || '', t: q.get('t') || '', m: q.get('m') || '',
-    v: q.get('v') || '', sub: q.get('sub') !== '0', label: q.get('label') || '' };
+    v: q.get('v') || '', sub: q.get('sub') !== '0', label: q.get('label') || '', q: q.get('q') || '' };
+  // Search text (q) is left out of the key: typing it keeps the open view.
   r.key = [r.board, r.ch, r.t, r.v, r.sub, r.label].join('|');
   return r;
 }
 
 function href(r) {
   const q = new URLSearchParams();
-  for (const k of ['ch', 't', 'm', 'v', 'label']) if (r[k]) q.set(k, r[k]);
+  for (const k of ['ch', 't', 'm', 'v', 'label', 'q']) if (r[k]) q.set(k, r[k]);
   if (r.sub === false) q.set('sub', '0');
   const qs = q.toString();
   return `#/b/${encodeURIComponent(r.board)}${qs ? `?${qs}` : ''}`;

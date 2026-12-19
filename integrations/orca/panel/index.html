@@ -50,6 +50,14 @@
           </div>
           <button id="new-thread" class="primary" hidden>New thread</button>
         </div>
+        <div id="finder" role="search">
+          <input id="search" type="search" aria-label="Search threads" placeholder="Search threads" aria-keyshortcuts="/" autocomplete="off" spellcheck="false">
+          <div id="task-filters" class="selectors" hidden>
+            <label>State<select id="state-filter"></select></label>
+            <label>Assignee<select id="assignee-filter"></select></label>
+          </div>
+          <div class="bar match-bar"><span id="match-count" role="status" aria-live="polite" aria-atomic="true"></span><button type="button" id="clear-search" class="link" hidden>Clear</button></div>
+        </div>
         <p id="empty" class="muted"></p>
         <ul id="threads" aria-label="Threads"></ul>
         <ul id="tasks" aria-label="Tasks" hidden></ul>

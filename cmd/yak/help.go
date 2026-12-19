@@ -73,6 +73,7 @@ func addRootHelp(root *cobra.Command) {
 
 func groupTaskCommands(task *cobra.Command) {
 	task.Example = `  yak task list --assignee me
+  yak task list -q "release smoke"
   yak task create general "Run the release smoke tests"`
 	addCommandGroup(task, "plan", "Find and create tasks", "list", "show", "brief", "create")
 	addCommandGroup(task, "work", "Claim and finish work", "claim", "next", "renew", "release", "complete", "fail", "claims")

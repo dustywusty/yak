@@ -116,7 +116,8 @@ owner decision, not an ADR alone.
 - **TASK-026** `GET …/tasks` lists readable tasks in creation order, with
   filters `channel`, `subtree`, `state` (repeatable, effective state),
   `assignee` (actor ID or `none`), `owner`, and `label` (P1 syntax,
-  evaluated on root labels). Pagination follows PAGE-001.
+  evaluated on root labels). Servers that advertise `yak.tasks.search` also
+  accept `q` (protocol.md § List search). Pagination follows PAGE-001.
 
 ### 4.1 Reserved label `yak.task.state`
 

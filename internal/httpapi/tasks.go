@@ -61,7 +61,7 @@ func (a *API) taskRoutes() {
 		q := r.URL.Query()
 		for _, bad := range []string{"mention", "text", "type", "author_id", "thread_id"} {
 			if q.Has(bad) {
-				return domain.Validation("task listing supports channel, subtree, state, assignee, owner and label filters")
+				return domain.Validation("task listing supports q, channel, subtree, state, assignee, owner and label filters")
 			}
 		}
 		lf, err := events.ParseFilter(q)
@@ -72,7 +72,7 @@ func (a *API) taskRoutes() {
 		if err != nil {
 			return err
 		}
-		f := domain.TaskFilter{Channel: lf.Channel, Subtree: lf.Subtree, States: q["state"], Assignee: q.Get("assignee"), Owner: q.Get("owner"), Labels: lf.Labels}
+		f := domain.TaskFilter{Channel: lf.Channel, Subtree: lf.Subtree, States: q["state"], Assignee: q.Get("assignee"), Owner: q.Get("owner"), Labels: lf.Labels, Query: q.Get("q")}
 		pg, err := a.S.ListTasks(r.Context(), p, bid(r), f, after, limit)
 		if err != nil {
 			return err

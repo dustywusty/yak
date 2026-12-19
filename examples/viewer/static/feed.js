@@ -1,4 +1,5 @@
 import { isGateApprovalEvent } from './operator.js';
+import { searchWords, matchWords } from './search.js';
 
 // Live feed: the newest activity across every readable board. One event
 // long-poll loop per board, starting at the head (EVT-010 from=latest).
@@ -30,7 +31,7 @@ export function createFeed({ api, h, time, href, onTask, onUnauthorized, onError
     abort: null, timer: null, visible: false };
   // Element references are taken once. A view may move the feed out of the
   // document for a while (term.js does); the feed keeps working on its own nodes.
-  const els = Object.fromEntries(['feed', 'feed-status', 'feed-pause', 'feed-board', 'feed-kind', 'feed-inval']
+  const els = Object.fromEntries(['feed', 'feed-status', 'feed-pause', 'feed-board', 'feed-kind', 'feed-inval', 'feed-q']
     .map((id) => [id, document.getElementById(id)]));
   const $ = (id) => els[id];
   // A drawing error must never end a poll loop: catch it, report it once, keep polling.
@@ -269,9 +270,14 @@ export function createFeed({ api, h, time, href, onTask, onUnauthorized, onError
     if (e.marker) return true;
     const type = e.ev.type;
     if (type === 'thread.view_invalidated' && !$('feed-inval').checked) return false;
-    if (kind === 'tasks') return type.startsWith('task.');
-    if (kind === 'messages') return !type.startsWith('task.');
-    return true;
+    if (kind === 'tasks' && !type.startsWith('task.')) return false;
+    if (kind === 'messages' && type.startsWith('task.')) return false;
+    const words = searchWords($('feed-q').value);
+    if (!words.length) return true;
+    const { ev, rec } = e, p = ev.payload || {};
+    return matchWords(words, [rec.board.name, ev.type, ev.thread_id, p.task?.id, who(rec, ev.actor_id), ev.on_behalf_of_actor_id && who(rec, ev.on_behalf_of_actor_id),
+      p.message?.channel_path || p.thread?.channel_path || p.task?.channel_path || p.channel?.path,
+      p.thread?.title || p.task?.title || p.thread_title || title(rec, ev.thread_id), detail(rec, ev)]);
   }
 
   function row(e) {
@@ -352,5 +358,14 @@ export function createFeed({ api, h, time, href, onTask, onUnauthorized, onError
 
   $('feed-pause').addEventListener('click', togglePause);
   for (const id of ['feed-board', 'feed-kind', 'feed-inval']) $(id).addEventListener('change', () => { onReset?.(); render(); });
+  $('feed-q').addEventListener('input', () => { onReset?.(); render(); });
+  $('feed-q').addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !e.target.value) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.target.value = '';
+    onReset?.();
+    render();
+  });
   return { start, stop, setVisible, refreshBoards };
 }

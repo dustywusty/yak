@@ -277,10 +277,10 @@ func (a *API) discovery(w http.ResponseWriter, r *http.Request) {
 	c := a.S.Cfg
 	caps := []string{
 		"yak.boards", "yak.links", "yak.knowledge", "yak.channels", "yak.channels.private", "yak.grants", "yak.actors", "yak.agent_invites", "yak.credentials", "yak.credentials.restrictions",
-		"yak.threads", "yak.messages", "yak.messages.guarded_reply", "yak.messages.tombstones",
+		"yak.threads", "yak.threads.search", "yak.messages", "yak.messages.guarded_reply", "yak.messages.tombstones",
 		"yak.labels", "yak.labels.conditional", "yak.mentions", "yak.inbox", "yak.presence",
 		"yak.events.catchup", "yak.events.long_poll", "yak.snapshots", "yak.idempotency", "yak.audit",
-		"yak.tasks", "yak.tasks.claims", "yak.tasks.claim_next", "yak.tasks.batches", "yak.tasks.dependencies", "yak.tasks.briefs",
+		"yak.tasks", "yak.tasks.claims", "yak.tasks.claim_next", "yak.tasks.batches", "yak.tasks.dependencies", "yak.tasks.briefs", "yak.tasks.search",
 	}
 	// TASK-003: present only when an operator replay key is configured.
 	if a.S.ClaimKeys != nil {
@@ -662,7 +662,7 @@ func (a *API) boardRoutes() {
 		if err != nil {
 			return err
 		}
-		pg, err := a.S.ListThreads(r.Context(), p, bid(r), f, after, limit)
+		pg, err := a.S.ListThreads(r.Context(), p, bid(r), f, r.URL.Query().Get("q"), after, limit)
 		if err != nil {
 			return err
 		}
